@@ -1,6 +1,6 @@
 [package]
 name = "devlauncher"
-version = "1.0.24"
+version = "1.0.25"
 description = "Launcher pour les micro-services (Tauri + React)"
 authors = ["SNCF"]
 edition = "2021"
