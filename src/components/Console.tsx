@@ -370,15 +370,17 @@ export function Console({
             » Projets
           </button>
         )}
-        {tabs.length === 0 && <div className="console-empty-tab">Console</div>}
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-          <SortableContext items={tabs.map((t) => t.id)} strategy={horizontalListSortingStrategy}>
-            {tabs.map((t) => (
-              <SortableTab key={t.id} t={t} active={active} onSelect={setActive} onClose={onClose} />
-            ))}
-          </SortableContext>
-        </DndContext>
-        <div className="console-actions">
+        <div className="console-tabs-scroll" data-hwheel>
+          {tabs.length === 0 && <div className="console-empty-tab">Console</div>}
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+            <SortableContext items={tabs.map((t) => t.id)} strategy={horizontalListSortingStrategy}>
+              {tabs.map((t) => (
+                <SortableTab key={t.id} t={t} active={active} onSelect={setActive} onClose={onClose} />
+              ))}
+            </SortableContext>
+          </DndContext>
+        </div>
+        <div className="console-actions" title="Vider la console affichée">
           <button className="btn btn-ghost btn-sm" onClick={onClear} disabled={!active}>
             Vider
           </button>

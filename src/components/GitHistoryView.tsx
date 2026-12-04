@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { api, patchFileName, pickPatchDest } from "../api";
 import type { FileVersions, GitChange, LogCommit } from "../types";
 import { useSplit } from "../useSplit";
 import { DiffView } from "./DiffView";
@@ -43,6 +43,57 @@ export function GitHistoryView({ gitExe, path, branch }: Props) {
     return () => clearTimeout(t);
   }, [filter]);
   const [selected, setSelected] = useState<LogCommit | null>(null);
+  // Menu du clic droit sur un commit (patch, copie du hash).
+  const [menu, setMenu] = useState<{ commit: LogCommit; x: number; y: number } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target instanceof Element && e.target.closest(".gh-menu"))) setMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setMenu(null);
+      }
+    };
+    document.addEventListener("mousedown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [menu]);
+
+  /** Enregistre le patch du commit (nom par défaut façon git format-patch). */
+  const savePatch = async (c: LogCommit) => {
+    setMenu(null);
+    try {
+      const dest = await pickPatchDest(patchFileName(c.subject, c.short));
+      if (!dest) return;
+      await api.gitFormatPatch(gitExe, path, c.hash, dest);
+      setError(null);
+      setNotice(`Patch enregistré : ${dest}`);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const copyPatch = async (c: LogCommit) => {
+    setMenu(null);
+    try {
+      const txt = await api.gitFormatPatch(gitExe, path, c.hash, null);
+      await navigator.clipboard.writeText(txt);
+      setError(null);
+      setNotice(`Patch de ${c.short} copié dans le presse-papiers.`);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
   // Volets redimensionnables : liste des commits | détail.
   const split = useSplit("history.list", 38, 18, 75);
 
@@ -198,6 +249,7 @@ export function GitHistoryView({ gitExe, path, branch }: Props) {
       </div>
 
       {error && <div className="banner-error">{error}</div>}
+      {notice && <div className="banner-ok">{notice}</div>}
 
       <div className="gh-body" ref={split.ref} style={{ gridTemplateColumns: `${split.pct}% 6px minmax(0, 1fr)` }}>
         <div
@@ -214,6 +266,11 @@ export function GitHistoryView({ gitExe, path, branch }: Props) {
               key={c.hash}
               className={"gh-row" + (selected?.hash === c.hash ? " sel" : "")}
               onClick={() => setSelected(c)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setSelected(c);
+                setMenu({ commit: c, x: e.clientX, y: e.clientY });
+              }}
               title={`${c.hash}\n${c.author} — ${c.date}`}
             >
               <span className="gh-row-subj">
@@ -259,6 +316,48 @@ export function GitHistoryView({ gitExe, path, branch }: Props) {
           )}
         </div>
       </div>
+
+      {menu && (
+        <div
+          className="context-menu gh-menu"
+          style={{
+            left: Math.max(8, Math.min(menu.x, window.innerWidth - 248)),
+            top: Math.max(8, Math.min(menu.y, window.innerHeight - 150)),
+            width: 240,
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="menu-title" title={menu.commit.subject}>
+            {menu.commit.short} — {menu.commit.subject}
+          </div>
+          <button
+            className="menu-item"
+            disabled={menu.commit.parents.length > 1}
+            title={menu.commit.parents.length > 1 ? "Un commit de fusion ne peut pas être exporté en patch" : undefined}
+            onClick={() => void savePatch(menu.commit)}
+          >
+            Créer un patch…
+          </button>
+          <button
+            className="menu-item"
+            disabled={menu.commit.parents.length > 1}
+            onClick={() => void copyPatch(menu.commit)}
+          >
+            Copier le patch
+          </button>
+          <div className="menu-sep" />
+          <button
+            className="menu-item"
+            onClick={() => {
+              const h = menu.commit.hash;
+              setMenu(null);
+              void navigator.clipboard.writeText(h).then(() => setNotice("Hash copié."));
+            }}
+          >
+            Copier le hash
+          </button>
+        </div>
+      )}
     </div>
   );
 }

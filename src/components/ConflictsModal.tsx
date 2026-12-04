@@ -7,6 +7,8 @@ export const OP_LABEL: Record<string, string> = {
   rebase: "Rebase",
   "cherry-pick": "Cherry-pick",
   revert: "Revert",
+  stash: "Réapplication de vos modifications",
+  patch: "Application du patch",
 };
 
 /** Ferme sur Échap sans laisser remonter l'événement (la page git resterait sinon). */
@@ -179,8 +181,18 @@ export function ConflictsModal({
         {message && <pre className="gc-output gc-output-err cf-msg">{message}</pre>}
 
         <div className="modal-footer">
-          <button className="btn btn-stop" disabled={busy} onClick={onAbort} title={`git ${state.operation} --abort`}>
-            Annuler {state.operation === "merge" ? "la fusion" : `le ${state.operation}`}
+          <button className="btn btn-stop" disabled={busy} onClick={onAbort} title={
+            state.operation === "stash"
+              ? "Remet les fichiers à jour (HEAD) ; vos modifications restent dans le stash"
+              : state.operation === "patch"
+                ? "Remet tous les fichiers touchés par le patch dans leur état d'avant"
+                : `git ${state.operation} --abort`
+          }>
+            {state.operation === "stash"
+              ? "Annuler (garder mes modifs dans le stash)"
+              : state.operation === "patch"
+                ? "Annuler le patch"
+                : `Annuler ${state.operation === "merge" ? "la fusion" : `le ${state.operation}`}`}
           </button>
           {state.operation === "rebase" && (
             <button className="btn btn-ghost" disabled={busy} onClick={onSkip} title="git rebase --skip : ignore le commit en cours">
@@ -196,7 +208,15 @@ export function ConflictsModal({
             className="btn btn-primary"
             disabled={busy || state.conflicts.length > 0}
             onClick={onContinue}
-            title={state.conflicts.length ? "Résolvez d'abord tous les conflits" : `git ${state.operation} --continue`}
+            title={
+              state.conflicts.length
+                ? "Résolvez d'abord tous les conflits"
+                : state.operation === "patch"
+                  ? "Garde le résultat dans vos modifications (non indexé)"
+                  : state.operation === "stash"
+                  ? "Garde le résultat dans vos modifications et supprime l'autostash"
+                  : `git ${state.operation} --continue`
+            }
           >
             Finaliser
           </button>

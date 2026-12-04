@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { api, changelistPatchFileName, pickPatchDest, pickPatchFile } from "../api";
 import type {
   JobOutcome,
   ConflictVersions,
@@ -266,9 +266,13 @@ export function GitChangesView({
   // Push à relancer une fois la mise à jour (et ses conflits) terminée.
   const pendingPush = useRef(false);
 
+  const stashPending = useRef(false);
   const loadMergeState = useCallback(async (): Promise<MergeState | null> => {
     try {
       const st = await api.gitMergeState(gitExe, project.path);
+      // Réapplication de stash en conflit : git n'en garde aucune trace une fois
+      // les fichiers résolus, on retient donc qu'il faudra la finaliser.
+      if (st.operation === "stash") stashPending.current = true;
       setMergeState((prev) => (sameJson(prev, st) ? prev : st));
       return st;
     } catch {
@@ -317,6 +321,87 @@ export function GitChangesView({
     [updateCl],
   );
   const [editingList, setEditingList] = useState<{ id: string; name: string } | null>(null);
+  // ----- Patch d'une changelist (clic droit sur son en-tête) -----
+  const [clMenu, setClMenu] = useState<{ id: string; name: string; files: GitChange[]; x: number; y: number } | null>(null);
+  const [patchMsg, setPatchMsg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!patchMsg) return;
+    const t = setTimeout(() => setPatchMsg(null), 4000);
+    return () => clearTimeout(t);
+  }, [patchMsg]);
+  useEffect(() => {
+    if (!clMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target instanceof Element && e.target.closest(".gc-cl-menu"))) setClMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setClMenu(null);
+      }
+    };
+    document.addEventListener("mousedown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [clMenu]);
+  /** Patch des fichiers d'une changelist : enregistré (dest) ou copié (toClipboard). */
+  const changelistPatch = async (name: string, files: GitChange[], toClipboard: boolean) => {
+    setClMenu(null);
+    const tracked = files.filter((c) => !c.untracked).flatMap((c) => (c.orig ? [c.orig, c.path] : [c.path]));
+    const untracked = files.filter((c) => c.untracked).map((c) => c.path);
+    try {
+      if (toClipboard) {
+        const txt = await api.gitChangesPatch(gitExe, project.path, tracked, untracked, null);
+        await navigator.clipboard.writeText(txt);
+        setPatchMsg(`Patch de « ${name} » copié dans le presse-papiers.`);
+      } else {
+        const dest = await pickPatchDest(changelistPatchFileName(project.name, name));
+        if (!dest) return;
+        await api.gitChangesPatch(gitExe, project.path, tracked, untracked, dest);
+        setPatchMsg(`Patch enregistré : ${dest}`);
+      }
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  /** Applique un fichier patch sur la copie de travail et range ses fichiers dans la liste. */
+  const applyPatchTo = async (listId: string, name: string) => {
+    setClMenu(null);
+    const file = await pickPatchFile();
+    if (!file) return;
+    setBusy(true);
+    try {
+      const { paths, skipped, merged, conflicts } = await api.gitApplyPatch(gitExe, project.path, file);
+      // Recharge d'abord : les nouveaux fichiers doivent exister avant d'être rangés.
+      await reload();
+      moveToList(paths, listId);
+      setError(null);
+      // Modifications qui se chevauchent : résolution dans la boîte « Conflits ».
+      if (conflicts.length) await checkConflicts();
+      const applied = paths.length - skipped.length;
+      const s = (n: number) => (n > 1 ? "s" : "");
+      const notes = [
+        merged.length && `${merged.length} fusionné${s(merged.length)} avec les changements récents : ${merged.join(", ")}`,
+        skipped.length && `${skipped.length} déjà à jour, ignoré${s(skipped.length)} : ${skipped.join(", ")}`,
+        conflicts.length && `${conflicts.length} en conflit, à résoudre : ${conflicts.join(", ")}`,
+      ].filter(Boolean);
+      setPatchMsg(
+        `Patch appliqué dans « ${name} » : ${applied} fichier${s(applied)}` +
+          (notes.length ? ` (${notes.join(" ; ")}).` : "."),
+      );
+      onChanged();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // Rollback d'une changelist en attente de confirmation.
   const [rollbackAsk, setRollbackAsk] = useState<{ name: string; files: GitChange[] } | null>(null);
   const addList = (name: string, excluded: boolean) => {
@@ -630,6 +715,7 @@ export function GitChangesView({
       setConflictInfo(null);
       try {
         const out = await api.gitMergeAction(gitExe, project.path, op, action);
+        if (op === "stash") stashPending.current = false;
         if (action === "abort") {
           pendingPush.current = false;
           setConflictsOpen(false);
@@ -673,6 +759,9 @@ export function GitChangesView({
     const st = await loadMergeState();
     await reload();
     if (st?.operation && st.conflicts.length === 0) await mergeAction("continue", st.operation);
+    // Dernier conflit de la réapplication du stash résolu : plus d'opération
+    // visible pour git, on finalise (fichiers hors index, autostash supprimé).
+    else if (!st?.operation && stashPending.current) await mergeAction("continue", "stash");
   }, [loadMergeState, reload, mergeAction]);
 
   const acceptSide = useCallback(
@@ -1191,6 +1280,14 @@ export function GitChangesView({
           >
             ＋ Changelist
           </button>
+          <button
+            className="btn btn-ghost btn-sm"
+            disabled={busy}
+            onClick={() => void applyPatchTo(DEFAULT_LIST_ID, lists[0].name)}
+            title="Appliquer un fichier patch sur la copie de travail (fichiers rangés dans la liste par défaut ; clic droit sur une liste pour choisir laquelle)"
+          >
+            ⤓ Appliquer un patch
+          </button>
           {!lists.some((l) => l.excluded) && (
             <button
               className="btn btn-ghost btn-sm"
@@ -1211,6 +1308,7 @@ export function GitChangesView({
         </div>
 
         {error && <div className="banner-error">{error}</div>}
+        {patchMsg && <div className="banner-ok">{patchMsg}</div>}
 
 
         {/* Commits pas encore poussés / commits distants à récupérer. */}
@@ -1365,7 +1463,13 @@ export function GitChangesView({
                         (l.collapsed ? " gc-cl-collapsed" : "")
                       }
                     >
-                      <div className="gc-cl-head">
+                      <div
+                        className="gc-cl-head"
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setClMenu({ id: l.id, name: l.name, files, x: e.clientX, y: e.clientY });
+                        }}
+                      >
                         <button
                           className="gc-cl-toggle"
                           onClick={() => toggleCollapsed(l.id)}
@@ -1460,6 +1564,39 @@ export function GitChangesView({
               );
             })}
           </DndContext>
+          {clMenu && (
+            <div
+              className="context-menu gc-cl-menu"
+              style={{
+                left: Math.max(8, Math.min(clMenu.x, window.innerWidth - 248)),
+                top: Math.max(8, Math.min(clMenu.y, window.innerHeight - 160)),
+                width: 240,
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <div className="menu-title" title={clMenu.name}>
+                {clMenu.name} ({clMenu.files.length})
+              </div>
+              <button
+                className="menu-item"
+                disabled={clMenu.files.length === 0}
+                onClick={() => void changelistPatch(clMenu.name, clMenu.files, false)}
+              >
+                Créer un patch…
+              </button>
+              <button
+                className="menu-item"
+                disabled={clMenu.files.length === 0}
+                onClick={() => void changelistPatch(clMenu.name, clMenu.files, true)}
+              >
+                Copier le patch
+              </button>
+              <div className="menu-sep" />
+              <button className="menu-item" disabled={busy} onClick={() => void applyPatchTo(clMenu.id, clMenu.name)}>
+                Appliquer un patch…
+              </button>
+            </div>
+          )}
           </>
         )}
 

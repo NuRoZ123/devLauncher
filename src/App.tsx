@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, autostart, onLogs, onStatus, pickBashExe } from "./api";
 import { BranchModal, type BranchModalState } from "./components/BranchModal";
 import { Console } from "./components/Console";
@@ -49,6 +50,7 @@ import {
 } from "./keybindings";
 import { getMotionDuration, setMotionDuration, MOTION_DEFAULT_MS, MOTION_MAX_MS } from "./motion";
 import { DEFAULT_PROTECTED_BRANCHES } from "./protectedBranches";
+import { BranchPatternList } from "./components/BranchPatternList";
 import { KeybindingsSettings } from "./components/KeybindingsSettings";
 import {
   resolveLayout,
@@ -459,6 +461,8 @@ export default function App() {
 
   const [logs, setLogs] = useState<Record<string, LogLine[]>>({});
   const [activeConsole, setActiveConsole] = useState<string | null>(null);
+  const activeConsoleRef = useRef(activeConsole);
+  activeConsoleRef.current = activeConsole;
   const [openTabs, setOpenTabs] = useState<Set<string>>(new Set());
   const [closedTabs, setClosedTabs] = useState<Set<string>>(new Set());
   const [tabOrder, setTabOrder] = useState<string[]>([]);
@@ -475,6 +479,47 @@ export default function App() {
   const closedConsoleKeys = useRef(new Set<string>());
   // Console libre dont la fermeture attend confirmation (une tâche y tourne).
   const [closeAsk, setCloseAsk] = useState<{ key: string; name: string } | null>(null);
+
+  // ----- Fermeture de la fenêtre (croix) : confirmation si quelque chose tourne -----
+  // Tâches = jobs en cours / en attente, commandes libres en console, opérations
+  // en cours sur un projet (liaison…). Services = processus démarrés.
+  const quitInfo = {
+    tasks:
+      jobs.filter((j) => j.status === "running" || j.status === "pending").length +
+      Object.values(busyConsoles).reduce((n, c) => n + (c > 0 ? c : 0), 0) +
+      Object.values(busy).filter(Boolean).length,
+    services: running.size,
+  };
+  const quitInfoRef = useRef(quitInfo);
+  quitInfoRef.current = quitInfo;
+  const [quitAsk, setQuitAsk] = useState<{ tasks: number; services: number } | null>(null);
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    const win = getCurrentWindow();
+    void win
+      .onCloseRequested((e) => {
+        const info = quitInfoRef.current;
+        if (info.tasks === 0 && info.services === 0) return; // fermeture normale
+        e.preventDefault();
+        setQuitAsk({ ...info });
+      })
+      .then((u) => {
+        if (disposed) u();
+        else unlisten = u;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+  const confirmQuit = () => {
+    setQuitAsk(null);
+    // destroy() ne repasse pas par onCloseRequested ; l'arrêt des services est
+    // fait côté Rust à la sortie (RunEvent::Exit).
+    void getCurrentWindow().destroy();
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem(SUBS_KEY, JSON.stringify(subConsoles));
@@ -1163,6 +1208,33 @@ export default function App() {
     setActiveConsole(id);
   }, [ensureSub]);
 
+  // Console où écrit une commande lancée par le programme (action, séquence,
+  // démarrage…) : l'onglet est créé / ré-affiché mais SANS changer la console ni
+  // le sous-onglet affichés — sinon l'affichage saute à chaque étape d'une
+  // séquence pendant qu'on lit ou écrit ailleurs. Seule exception : aucune
+  // console n'est affichée, on montre alors celle-ci.
+  const revealConsole = useCallback((key: string) => {
+    const id = consoleBase(key);
+    closedConsoleKeys.current.delete(key);
+    ensureSub(key);
+    setClosedTabs((s) => {
+      if (!s.has(id)) return s;
+      const n = new Set(s);
+      n.delete(id);
+      return n;
+    });
+    setOpenTabs((s) => {
+      if (s.has(id)) return s;
+      const n = new Set(s);
+      n.add(id);
+      return n;
+    });
+    if (!activeConsoleRef.current) {
+      setActiveSub((m) => (m[id] === key ? m : { ...m, [id]: key }));
+      setActiveConsole(id);
+    }
+  }, [ensureSub]);
+
   // Nouvelle console libre dans un projet, affichée aussitôt.
   const addSubConsole = useCallback(
     (pid: string) => {
@@ -1231,14 +1303,14 @@ export default function App() {
       const cfg = configRef.current;
       const command =
         (cfg?.command_overrides?.[p.id] ?? "").trim() || cfg?.start_command || p.start_command;
-      openConsole(p.id);
+      revealConsole(p.id);
       try {
         await api.startService(p.id, p.path, command, bash, p.port);
       } catch (e) {
         console.error(e);
       }
     },
-    [bash, openConsole],
+    [bash, revealConsole],
   );
 
   const stopProject = useCallback(async (p: Project) => {
@@ -1266,7 +1338,7 @@ export default function App() {
       const wasRunning = running.has(svcId);
       const rid = () => token?.runId ?? uid();
       const out = cmdKey(svcId);
-      openConsole(out);
+      revealConsole(out);
       setBusyFor(svcId, "MAJ du lien…");
       try {
         if (token?.cancelled) return;
@@ -1307,7 +1379,7 @@ export default function App() {
         setBusyFor(svcId, null);
       }
     },
-    [bash, allProjects, running, openConsole, pushLocal],
+    [bash, allProjects, running, revealConsole, pushLocal],
   );
 
   // Lie (chemin local) ou restaure (version) le package dans tous les services
@@ -1369,7 +1441,7 @@ export default function App() {
         return 0;
       }
       // Tout sauf le démarrage / l'arrêt du service : console « Commandes » (ou celle demandée).
-      openConsole(out);
+      revealConsole(out);
       const run = async (): Promise<number> => {
         if (a.kind === "link") return runPackageDep(p, true, token, out);
         if (a.kind === "restore") return runPackageDep(p, false, token, out);
@@ -1402,7 +1474,7 @@ export default function App() {
         });
       }
     },
-    [bash, running, openConsole, startProject, stopProject, runPackageDep],
+    [bash, running, revealConsole, startProject, stopProject, runPackageDep],
   );
 
   // ----- File d'exécution (jobs) -----
@@ -3997,6 +4069,38 @@ export default function App() {
         </div>
       )}
 
+      {quitAsk && (
+        <div className="modal-backdrop" onMouseDown={() => setQuitAsk(null)}>
+          <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Quitter DevLauncher ?</h3>
+              <button className="tab-close" onClick={() => setQuitAsk(null)}>
+                ×
+              </button>
+            </div>
+            <p className="cf-p">
+              {[
+                quitAsk.tasks > 0 &&
+                  `${quitAsk.tasks} tâche${quitAsk.tasks > 1 ? "s" : ""} en cours`,
+                quitAsk.services > 0 &&
+                  `${quitAsk.services} service${quitAsk.services > 1 ? "s" : ""} démarré${quitAsk.services > 1 ? "s" : ""}`,
+              ]
+                .filter(Boolean)
+                .join(" et ")}
+              . Quitter <b>arrête tout</b> ce qui tourne.
+            </p>
+            <div className="modal-footer">
+              <button className="btn btn-ghost" autoFocus onClick={() => setQuitAsk(null)}>
+                Annuler
+              </button>
+              <button className="btn btn-stop" onClick={confirmQuit}>
+                Tout arrêter et quitter
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {branchModal && (
         <BranchModal
           state={branchModal}
@@ -4620,29 +4724,18 @@ function SettingsView({
             </label>
 
             <h2>Git</h2>
-            <label className="field">
+            <div className="field">
               <span>Branches protégées</span>
-              <input
-                value={(draft.protected_branches ?? DEFAULT_PROTECTED_BRANCHES).join(", ")}
-                placeholder="main, master, develop, release/*"
-                onChange={(e) =>
-                  patch(
-                    {
-                      protected_branches: e.target.value
-                        .split(",")
-                        .map((s) => s.trim())
-                        .filter(Boolean),
-                    },
-                    true,
-                  )
-                }
-                onBlur={() => void flush()}
-              />
               <small className="muted">
-                Séparées par des virgules, <code>*</code> accepté (ex. <code>release/*</code>). Un commit ou un push
-                direct sur l'une d'elles — ou sur la branche principale du dépôt distant — demande confirmation.
+                Nom exact ou motif avec <code>*</code> (ex. <code>release/*</code>). Un commit ou un push direct sur
+                l'une d'elles — ou sur la branche principale du dépôt distant — demande confirmation.
               </small>
-            </label>
+              <BranchPatternList
+                value={draft.protected_branches ?? DEFAULT_PROTECTED_BRANCHES}
+                defaults={DEFAULT_PROTECTED_BRANCHES}
+                onChange={(next) => patch({ protected_branches: next })}
+              />
+            </div>
 
             <h2>Console</h2>
             <label className="autostart-row">

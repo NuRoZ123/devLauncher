@@ -5,7 +5,7 @@ import {
   enable as autoEnable,
   isEnabled as autoIsEnabled,
 } from "@tauri-apps/plugin-autostart";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { track } from "./stats";
 import type {
   BranchInfo,
@@ -132,6 +132,21 @@ export const api = {
   /** Fichiers modifiés par un commit (vs son 1er parent, "" = commit racine). */
   gitCommitChanges: (git: string, path: string, hash: string, parent: string) =>
     invoke<GitChange[]>("git_commit_changes", { git, path, hash, parent }).then((r) => (track.count("commitsViewed"), r)),
+  /** Patch d'un commit (format-patch) : écrit dans `dest`, ou renvoyé en texte. */
+  gitFormatPatch: (git: string, path: string, hash: string, dest: string | null) =>
+    invoke<string>("git_format_patch", { git, path, hash, dest }),
+  /** Patch des modifications locales de fichiers (changelist) : écrit dans `dest`, ou renvoyé en texte. */
+  gitChangesPatch: (git: string, path: string, files: string[], untracked: string[], dest: string | null) =>
+    invoke<string>("git_changes_patch", { git, path, files, untracked, dest }),
+  /** Applique un fichier patch sur la copie de travail ; renvoie les chemins du patch.
+   *  `skipped` : fichiers ignorés car leurs modifications étaient déjà présentes ;
+   *  `merged` : fichiers appliqués par fusion 3 voies (modifiés depuis la création du patch). */
+  gitApplyPatch: (git: string, path: string, file: string) =>
+    invoke<{ paths: string[]; skipped: string[]; merged: string[]; conflicts: string[] }>("git_apply_patch", {
+      git,
+      path,
+      file,
+    }),
   /** Versions avant (1er parent) / après d'un fichier dans un commit. */
   gitCommitFileVersions: (git: string, path: string, hash: string, parent: string, file: string, orig: string | null) =>
     invoke<FileVersions>("git_commit_file_versions", { git, path, hash, parent, file, orig }),
@@ -428,6 +443,53 @@ export function onStatus(cb: (s: StatusEvent) => void): Promise<UnlistenFn> {
 
 export async function pickFolder(title: string): Promise<string | null> {
   const res = await open({ directory: true, multiple: false, title });
+  return typeof res === "string" ? res : null;
+}
+
+/** Nom de fichier de patch façon `git format-patch` : 0001-sujet-du-commit.patch. */
+export function patchFileName(subject: string, fallback: string): string {
+  return `0001-${fileSlug(subject, 52) || fallback}.patch`;
+}
+
+function fileSlug(s: string, max: number): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9._]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "")
+    .slice(0, max)
+    .replace(/[-.]+$/g, "");
+}
+
+/** Nom unique pour le patch d'une changelist : projet-liste-AAAAMMJJ-HHMMSS.patch
+ *  (horodat\u00e9 pour ne pas proposer d'\u00e9craser le patch d'une autre liste / d'un autre moment). */
+export function changelistPatchFileName(project: string, list: string): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  const parts = [fileSlug(project, 32), fileSlug(list, 40) || "changelist", stamp].filter(Boolean);
+  return `${parts.join("-")}.patch`;
+}
+
+export async function pickPatchFile(): Promise<string | null> {
+  const res = await open({
+    directory: false,
+    multiple: false,
+    title: "Appliquer un patch",
+    filters: [
+      { name: "Patch", extensions: ["patch", "diff"] },
+      { name: "Tous les fichiers", extensions: ["*"] },
+    ],
+  });
+  return typeof res === "string" ? res : null;
+}
+
+export async function pickPatchDest(defaultPath: string): Promise<string | null> {
+  const res = await save({
+    title: "Enregistrer le patch",
+    defaultPath,
+    filters: [{ name: "Patch", extensions: ["patch", "diff"] }],
+  });
   return typeof res === "string" ? res : null;
 }
 

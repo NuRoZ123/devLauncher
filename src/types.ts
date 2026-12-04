@@ -171,7 +171,7 @@ export interface ConflictFile {
 
 /** Opération git en cours (merge, rebase…) et ses fichiers en conflit. */
 export interface MergeState {
-  /** "merge" | "rebase" | "cherry-pick" | "revert" | "" (aucune). */
+  /** "merge" | "rebase" | "cherry-pick" | "revert" | "stash" (modifs locales réappliquées en conflit) | "" (aucune). */
   operation: string;
   ours_label: string;
   theirs_label: string;

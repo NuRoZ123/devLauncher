@@ -1294,12 +1294,20 @@ input[type="checkbox"]:disabled {
 .console-tabs {
   display: flex;
   align-items: stretch;
-  gap: 2px;
+  gap: 6px;
   padding: 6px 8px 0;
   background: var(--bg-2);
   border-bottom: 1px solid var(--border);
-  overflow-x: auto;
   flex-shrink: 0;
+}
+/* Seuls les onglets défilent : « Vider » reste fixé à droite de la barre. */
+.console-tabs-scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  overflow-x: auto;
 }
 .console-tab {
   display: flex;
@@ -1405,6 +1413,7 @@ input[type="checkbox"]:disabled {
 }
 .console-actions {
   margin-left: auto;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   padding-bottom: 6px;
@@ -5234,7 +5243,9 @@ button.db-table {
   display: flex;
   flex-direction: column;
 }
-.gc-menu .menu-item:disabled {
+.gc-menu .menu-item:disabled,
+.gh-menu .menu-item:disabled,
+.gc-cl-menu .menu-item:disabled {
   opacity: 0.45;
   cursor: not-allowed;
   background: transparent;
@@ -6412,4 +6423,43 @@ html.no-motion *::after {
 }
 .service-url-host {
   font-size: 12px;
+}
+
+/* Réglages : liste de motifs de branches (puces + ajout) */
+.pattern-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pattern-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pattern-chip {
+  padding: 2px 4px 2px 8px;
+  color: var(--text);
+}
+.pattern-chip code {
+  font-size: 12px;
+}
+.pattern-chip-x {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.pattern-chip-x:hover {
+  color: var(--red, #e5534b);
+  background: var(--panel);
+}
+.pattern-add {
+  display: flex;
+  gap: 8px;
+  max-width: 560px;
 }

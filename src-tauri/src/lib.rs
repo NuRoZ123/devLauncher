@@ -1775,6 +1775,552 @@ async fn git_ls_files(git: String, path: String) -> Result<Vec<String>, String> 
     .map_err(|e| e.to_string())?
 }
 
+/// Patch d'un commit (`git format-patch -1 --stdout`, applicable par `git am`).
+/// Avec `dest` : écrit le fichier et renvoie son chemin ; sinon renvoie le texte.
+#[tauri::command]
+async fn git_format_patch(git: String, path: String, hash: String, dest: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let top = git_toplevel(&git, &path)?;
+        let top = top.to_string_lossy().into_owned();
+        let hash = safe_rev(&hash)?.to_string();
+        let (out, err, ok) = git_raw(&git, &top, &["format-patch", "-1", "--stdout", "--binary", &hash])?;
+        if !ok {
+            return Err(if err.trim().is_empty() { "git format-patch a échoué.".into() } else { err.trim().to_string() });
+        }
+        if out.is_empty() {
+            return Err("Ce commit ne produit aucun patch (commit de fusion ou commit vide).".into());
+        }
+        match dest.filter(|d| !d.trim().is_empty()) {
+            Some(d) => {
+                std::fs::write(&d, &out).map_err(|e| format!("Écriture de {} impossible : {}", d, e))?;
+                Ok(d)
+            }
+            None => Ok(String::from_utf8_lossy(&out).into_owned()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Patch des modifications locales de fichiers (une changelist) : copie de
+/// travail comparée à HEAD pour les fichiers suivis, fichiers complets pour les
+/// non suivis. Applicable par `git apply`. Avec `dest` : écrit le fichier et
+/// renvoie son chemin ; sinon renvoie le texte.
+#[tauri::command]
+async fn git_changes_patch(
+    git: String,
+    path: String,
+    files: Vec<String>,
+    untracked: Vec<String>,
+    dest: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let top = git_toplevel(&git, &path)?;
+        let top = top.to_string_lossy().into_owned();
+        let mut patch: Vec<u8> = Vec::new();
+        if !files.is_empty() {
+            let has_head = git_raw(&git, &top, &["rev-parse", "--verify", "--quiet", "HEAD"])?.2;
+            let mut args: Vec<&str> = vec!["-c", "core.quotepath=false", "diff", "--binary", "--full-index"];
+            if has_head {
+                args.push("HEAD");
+            }
+            args.push("--");
+            args.extend(files.iter().map(String::as_str));
+            let (out, err, ok) = git_raw(&git, &top, &args)?;
+            if !ok {
+                return Err(if err.trim().is_empty() { "git diff a échoué.".into() } else { err.trim().to_string() });
+            }
+            patch.extend_from_slice(&out);
+        }
+        // Non suivis : diff « nouveau fichier » (code 1 = différences, normal).
+        for f in &untracked {
+            let (out, err, _) = git_raw(
+                &git,
+                &top,
+                &["-c", "core.quotepath=false", "diff", "--no-index", "--binary", "--full-index", "--", "/dev/null", f],
+            )?;
+            if out.is_empty() && !err.trim().is_empty() {
+                return Err(format!("{} : {}", f, err.trim()));
+            }
+            patch.extend_from_slice(&out);
+        }
+        if patch.is_empty() {
+            return Err("Aucune modification à exporter dans ce patch.".into());
+        }
+        match dest.filter(|d| !d.trim().is_empty()) {
+            Some(d) => {
+                std::fs::write(&d, &patch).map_err(|e| format!("Écriture de {} impossible : {}", d, e))?;
+                Ok(d)
+            }
+            None => Ok(String::from_utf8_lossy(&patch).into_owned()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+struct ApplyPatchResult {
+    /// Tous les chemins du patch (à ranger dans la changelist).
+    paths: Vec<String>,
+    /// Chemins ignorés car leurs modifications étaient déjà présentes.
+    skipped: Vec<String>,
+    /// Chemins appliqués par fusion 3 voies (le fichier avait changé depuis la
+    /// création du patch, sans chevaucher ses modifications).
+    merged: Vec<String>,
+    /// Chemins en conflit (modifications qui se chevauchent) : à résoudre dans
+    /// la boîte « Conflits » (opération "patch").
+    conflicts: Vec<String>,
+}
+
+/// Fichier d'état (dans le dossier .git) d'une application de patch en conflit.
+/// Lignes : `patch\t<nom>`, `F\t<blob brut ou ->\t<chemin>` (copie de travail
+/// d'avant, pour annuler), `I\t<mode sha ou ->\t<chemin>` (entrée d'index
+/// d'avant des fichiers en conflit).
+const PATCH_MARKER: &str = "DEVLAUNCHER_PATCH";
+
+/// Lance git en lui passant `input` sur l'entrée standard.
+fn git_stdin(git: &str, cwd: &str, args: &[&str], input: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = make_git(git, cwd, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Impossible de lancer git ({}) : {}", git, e))?;
+    if let Some(mut si) = child.stdin.take() {
+        si.write_all(input).map_err(|e| e.to_string())?;
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(())
+}
+
+struct PatchMarker {
+    name: String,
+    /// (chemin, blob brut d'avant ou None si absent).
+    files: Vec<(String, Option<String>)>,
+    /// (chemin, "mode sha" d'avant ou None si hors index).
+    index: Vec<(String, Option<String>)>,
+}
+
+fn read_patch_marker(gd: &Path) -> Option<PatchMarker> {
+    let text = std::fs::read_to_string(gd.join(PATCH_MARKER)).ok()?;
+    let mut m = PatchMarker { name: String::new(), files: Vec::new(), index: Vec::new() };
+    for line in text.lines() {
+        let mut it = line.splitn(3, '\t');
+        let (kind, val) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+        let path = it.next().unwrap_or("").to_string();
+        let opt = if val == "-" { None } else { Some(val.to_string()) };
+        match kind {
+            "patch" => m.name = val.to_string(),
+            "F" if !path.is_empty() => m.files.push((path, opt)),
+            "I" if !path.is_empty() => m.index.push((path, opt)),
+            _ => {}
+        }
+    }
+    Some(m)
+}
+
+/// Remet les entrées d'index des fichiers en conflit dans leur état d'avant le
+/// patch (le résultat de la résolution reste en modification non indexée).
+fn restore_patch_index(git: &str, top: &str, m: &PatchMarker) -> Result<(), String> {
+    let mut info: Vec<u8> = Vec::new();
+    for (p, entry) in &m.index {
+        info.extend_from_slice(format!("0 {}\t{}\0", "0".repeat(40), p).as_bytes());
+        if let Some(e) = entry {
+            info.extend_from_slice(format!("{} 0\t{}\0", e, p).as_bytes());
+        }
+    }
+    if info.is_empty() {
+        return Ok(());
+    }
+    git_stdin(git, top, &["update-index", "-z", "--index-info"], &info)
+}
+
+/// Fin d'une application de patch en conflit. "continue" : tous les conflits
+/// résolus → les fichiers restent en modifications locales. "abort" : remet
+/// tous les fichiers touchés par le patch dans leur état d'avant.
+fn patch_conflict_action(git: &str, path: &str, action: &str) -> Result<String, String> {
+    let rp = git_read(git, path, &["rev-parse", "--absolute-git-dir", "--show-toplevel"])?;
+    let mut rl = rp.lines();
+    let (Some(gd), Some(top)) = (rl.next(), rl.next()) else {
+        return Err("Dépôt git introuvable.".to_string());
+    };
+    let gd = PathBuf::from(gd.trim());
+    let top = top.trim().to_string();
+    let Some(m) = read_patch_marker(&gd) else {
+        return Err("Aucune application de patch en cours.".into());
+    };
+    match action {
+        "continue" => {
+            let paths: Vec<String> = m.index.iter().map(|(p, _)| top_spec(p)).collect();
+            let mut args = vec!["ls-files", "-u", "--"];
+            args.extend(paths.iter().map(String::as_str));
+            if !git_read(git, &top, &args)?.trim().is_empty() {
+                return Err("Il reste des fichiers en conflit.".into());
+            }
+            restore_patch_index(git, &top, &m)?;
+            let _ = std::fs::remove_file(gd.join(PATCH_MARKER));
+            Ok(format!("Patch « {} » appliqué : conflits résolus, les fichiers restent dans vos modifications.", m.name))
+        }
+        "abort" => {
+            restore_patch_index(git, &top, &m)?;
+            for (p, blob) in &m.files {
+                let dest = Path::new(&top).join(p);
+                match blob {
+                    Some(b) => {
+                        let (data, err, ok) = git_raw(git, &top, &["cat-file", "blob", b])?;
+                        if !ok {
+                            return Err(format!("{} : {}", p, err.trim()));
+                        }
+                        std::fs::write(&dest, data).map_err(|e| format!("Écriture de {} impossible : {}", p, e))?;
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&dest);
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(gd.join(PATCH_MARKER));
+            Ok(format!("Application du patch « {} » annulée : les fichiers sont revenus à leur état d'avant.", m.name))
+        }
+        _ => Err("Action inconnue.".into()),
+    }
+}
+
+/// Version d'origine de chaque fichier d'un patch, lue sur ses lignes
+/// `index <avant>..<après> [mode]` : chemin (nouveau nom) → (blob, mode).
+fn patch_base_blobs(patch: &str) -> HashMap<String, (String, String)> {
+    fn flush(map: &mut HashMap<String, (String, String)>, index: &mut Option<(String, String)>, path: &mut Option<String>) {
+        if let (Some(i), Some(p)) = (index.take(), path.take()) {
+            map.insert(p, i);
+        }
+    }
+    let mut map = HashMap::new();
+    let mut index: Option<(String, String)> = None;
+    let mut path: Option<String> = None;
+    for line in patch.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.starts_with("diff --git ") {
+            flush(&mut map, &mut index, &mut path);
+            index = None;
+            path = None;
+        } else if let Some(rest) = line.strip_prefix("index ") {
+            let mut parts = rest.split_whitespace();
+            let range = parts.next().unwrap_or("");
+            let mode = parts.next().unwrap_or("100644").to_string();
+            if let Some((before, _)) = range.split_once("..") {
+                index = Some((before.to_string(), mode));
+            }
+        } else if let Some(p) = line.strip_prefix("+++ b/") {
+            path = Some(p.to_string());
+        } else if let Some(p) = line.strip_prefix("rename to ") {
+            path = Some(p.to_string());
+        }
+    }
+    flush(&mut map, &mut index, &mut path);
+    map
+}
+
+/// Résultat de la fusion 3 voies d'un fichier du patch.
+enum PatchMerge {
+    /// Fusion propre : contenu à écrire (format de la copie de travail).
+    Clean(Vec<u8>),
+    /// Modifications qui se chevauchent : contenu avec marqueurs de conflit et
+    /// blobs des trois versions (pour les stages 1/2/3 de l'index).
+    Conflict { data: Vec<u8>, mode: String, base: String, ours: String, theirs: String },
+}
+
+/// Fusion 3 voies d'un fichier dont le patch ne s'applique plus tel quel :
+/// base = version d'origine du patch (blob encore présent dans le dépôt),
+/// « patch » = base + patch, « nous » = copie de travail actuelle. None si la
+/// fusion est impossible (base absente du dépôt, fichier supprimé…).
+fn three_way_patch_file(git: &str, top: &str, patch_file: &str, path: &str, base: &str, mode: &str) -> Result<Option<PatchMerge>, String> {
+    if base.chars().all(|c| c == '0') || !Path::new(top).join(path).is_file() {
+        return Ok(None);
+    }
+    let mode = if mode.starts_with("100") || mode == "120000" { mode.to_string() } else { "100644".to_string() };
+    let mode = mode.as_str();
+    let base = match git_raw(git, top, &["rev-parse", "--verify", "--quiet", &format!("{}^{{blob}}", base)])? {
+        (out, _, true) => String::from_utf8_lossy(&out).trim().to_string(),
+        _ => return Ok(None), // version d'origine inconnue de ce dépôt
+    };
+    let stamp = format!(
+        "dl-apply-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    );
+    let tmp = std::env::temp_dir();
+    let idx = tmp.join(format!("{}.idx", stamp));
+    let idx_s = idx.to_string_lossy().into_owned();
+    let files: Vec<std::path::PathBuf> = ["o", "b", "t", "m"].iter().map(|x| tmp.join(format!("{}.{}", stamp, x))).collect();
+    let res = (|| -> Result<Option<PatchMerge>, String> {
+        // « patch » : base + patch, calculé dans un index temporaire (l'index du dépôt n'est pas touché).
+        let in_tmp = |args: &[&str]| -> Result<(Vec<u8>, String, bool), String> {
+            let out = make_git(git, top, args)
+                .env("GIT_INDEX_FILE", &idx_s)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("Impossible de lancer git ({}) : {}", git, e))?;
+            Ok((out.stdout, String::from_utf8_lossy(&out.stderr).into_owned(), out.status.success()))
+        };
+        if !in_tmp(&["update-index", "--add", "--cacheinfo", &format!("{},{},{}", mode, base, path)])?.2 {
+            return Ok(None);
+        }
+        let inc = format!("--include={}", glob_escape(path));
+        if !in_tmp(&["apply", "--cached", "--whitespace=nowarn", &inc, "--", patch_file])?.2 {
+            return Ok(None);
+        }
+        let (ls, _, _) = in_tmp(&["ls-files", "-s", "-z", "--", path])?;
+        let ls = String::from_utf8_lossy(&ls).into_owned();
+        let theirs = match ls.split_whitespace().nth(1) {
+            Some(h) => h.to_string(),
+            None => return Ok(None),
+        };
+        // « nous » : copie de travail normalisée comme dans le dépôt (fins de ligne…).
+        let (ours, err, ok) = git_raw(git, top, &["hash-object", "-w", &format!("--path={}", path), "--", path])?;
+        if !ok {
+            return Err(format!("{} : {}", path, err.trim()));
+        }
+        let ours = String::from_utf8_lossy(&ours).trim().to_string();
+        for (blob, f) in [(&ours, &files[0]), (&base, &files[1]), (&theirs, &files[2])] {
+            let (data, err, ok) = git_raw(git, top, &["cat-file", "blob", blob.as_str()])?;
+            if !ok {
+                return Err(err.trim().to_string());
+            }
+            std::fs::write(f, data).map_err(|e| e.to_string())?;
+        }
+        let fs: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+        // Code de sortie : 0 = propre, >0 = nombre de conflits, <0 = erreur.
+        let out = make_git(
+            git,
+            top,
+            &["merge-file", "-p", "-L", "copie de travail", "-L", "base du patch", "-L", "patch", &fs[0], &fs[1], &fs[2]],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Impossible de lancer git ({}) : {}", git, e))?;
+        let code = out.status.code().unwrap_or(-1);
+        if !(0..=127).contains(&code) {
+            return Ok(None);
+        }
+        let merged = out.stdout;
+        // Retour au format de la copie de travail (filtres / fins de ligne).
+        std::fs::write(&files[3], &merged).map_err(|e| e.to_string())?;
+        let (blob, err, ok) = git_raw(git, top, &["hash-object", "-w", "--no-filters", "--", &fs[3]])?;
+        if !ok {
+            return Err(err.trim().to_string());
+        }
+        let blob = String::from_utf8_lossy(&blob).trim().to_string();
+        let (data, err, ok) = git_raw(git, top, &["cat-file", "--filters", &format!("--path={}", path), &blob])?;
+        if !ok {
+            return Err(err.trim().to_string());
+        }
+        Ok(Some(if code == 0 {
+            PatchMerge::Clean(data)
+        } else {
+            PatchMerge::Conflict { data, mode: mode.to_string(), base: base.clone(), ours, theirs }
+        }))
+    })();
+    let _ = std::fs::remove_file(&idx);
+    let _ = std::fs::remove_file(tmp.join(format!("{}.idx.lock", stamp)));
+    for f in &files {
+        let _ = std::fs::remove_file(f);
+    }
+    res
+}
+
+/// Applique un fichier patch (diff ou format-patch) sur la copie de travail,
+/// sans toucher à l'index ni committer. Renvoie les chemins touchés (relatifs à
+/// la racine du dépôt) pour les ranger dans une changelist.
+
+/// Échappe un chemin pour `git apply --include` (motif glob).
+fn glob_escape(p: &str) -> String {
+    let mut s = String::with_capacity(p.len());
+    for c in p.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            s.push('\\');
+        }
+        s.push(c);
+    }
+    s
+}
+
+#[tauri::command]
+async fn git_apply_patch(git: String, path: String, file: String) -> Result<ApplyPatchResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let top = git_toplevel(&git, &path)?;
+        let top = top.to_string_lossy().into_owned();
+        // Fichiers du patch (-z : "aj\tsup\tchemin\0", renommage : "aj\tsup\t\0ancien\0nouveau\0").
+        let (out, err, ok) = git_raw(&git, &top, &["-c", "core.quotepath=false", "apply", "--numstat", "-z", "--", &file])?;
+        if !ok {
+            return Err(if err.trim().is_empty() { "Patch illisible.".into() } else { err.trim().to_string() });
+        }
+        let text = String::from_utf8_lossy(&out).into_owned();
+        let mut paths = Vec::new();
+        let mut it = text.split('\0');
+        while let Some(rec) = it.next() {
+            if rec.is_empty() {
+                continue;
+            }
+            let p = rec.splitn(3, '\t').nth(2).unwrap_or("");
+            if p.is_empty() {
+                // Renommage : ancien puis nouveau chemin.
+                let _old = it.next();
+                if let Some(new) = it.next() {
+                    paths.push(new.to_string());
+                }
+            } else {
+                paths.push(p.to_string());
+            }
+        }
+        if paths.is_empty() {
+            return Err("Ce patch ne contient aucune modification.".into());
+        }
+        // Cas simple : tout s'applique d'un bloc.
+        if git_raw(&git, &top, &["apply", "--check", "--whitespace=nowarn", "--", &file])?.2 {
+            let (_, err, ok) = git_raw(&git, &top, &["apply", "--whitespace=nowarn", "--", &file])?;
+            if !ok {
+                return Err(format!("Échec de l'application du patch :\n{}", err.trim()));
+            }
+            return Ok(ApplyPatchResult { paths, skipped: Vec::new(), merged: Vec::new(), conflicts: Vec::new() });
+        }
+        // Sinon, fichier par fichier : déjà présent dans la copie de travail (le patch
+        // s'applique à l'envers → on l'ignore), applicable, ou en conflit.
+        let mut to_apply: Vec<String> = Vec::new();
+        let mut applied_paths: Vec<String> = Vec::new();
+        let mut skipped: Vec<String> = Vec::new();
+        let mut conflicts: Vec<String> = Vec::new();
+        for p in &paths {
+            let inc = format!("--include={}", glob_escape(p));
+            if git_raw(&git, &top, &["apply", "--check", "--whitespace=nowarn", &inc, "--", &file])?.2 {
+                to_apply.push(inc);
+                applied_paths.push(p.clone());
+            } else if git_raw(&git, &top, &["apply", "--check", "--reverse", "--whitespace=nowarn", &inc, "--", &file])?.2 {
+                skipped.push(p.clone());
+            } else {
+                conflicts.push(p.clone());
+            }
+        }
+        // Conflits : fusion 3 voies avec la version d'origine du patch (le fichier a
+        // pu changer depuis — montée de version, autre branche… — sans toucher aux
+        // mêmes lignes). Rien n'est écrit tant que tout n'est pas résolu.
+        let mut merged: Vec<(String, Vec<u8>)> = Vec::new();
+        // Modifications qui se chevauchent : à résoudre dans la boîte « Conflits ».
+        let mut overlaps: Vec<(String, Vec<u8>, String, String, String, String)> = Vec::new();
+        if !conflicts.is_empty() {
+            let text = std::fs::read(&file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let bases = patch_base_blobs(&text);
+            let mut real: Vec<String> = Vec::new();
+            for p in &conflicts {
+                let res = match bases.get(p) {
+                    Some((base, mode)) => three_way_patch_file(&git, &top, &file, p, base, mode)?,
+                    None => None,
+                };
+                match res {
+                    Some(PatchMerge::Clean(data)) => merged.push((p.clone(), data)),
+                    Some(PatchMerge::Conflict { data, mode, base, ours, theirs }) => {
+                        overlaps.push((p.clone(), data, mode, base, ours, theirs))
+                    }
+                    None => real.push(p.clone()),
+                }
+            }
+            if !real.is_empty() {
+                return Err(format!(
+                    "Le patch ne s'applique pas sur la copie de travail actuelle (rien n'a été modifié).\n\
+                     Fichiers impossibles à fusionner (version d'origine du patch absente de ce dépôt, \
+                     fichier supprimé ou binaire) :\n  {}",
+                    real.join("\n  ")
+                ));
+            }
+        }
+        if to_apply.is_empty() && merged.is_empty() && overlaps.is_empty() {
+            return Err("Ce patch est déjà appliqué : toutes ses modifications sont déjà présentes dans la copie de travail.".into());
+        }
+        // Conflits : on mémorise l'état d'avant (copie de travail + index) de tout
+        // ce qui va être touché, pour pouvoir annuler toute l'application.
+        if !overlaps.is_empty() {
+            let gd = git_read(&git, &top, &["rev-parse", "--absolute-git-dir"])?;
+            let marker = PathBuf::from(gd.trim()).join(PATCH_MARKER);
+            if marker.is_file() {
+                return Err("Un patch précédent est encore en conflit : finalisez-le ou annulez-le d'abord.".into());
+            }
+            let name = Path::new(&file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut m = format!("patch\t{}\n", name);
+            let touched = applied_paths.iter().chain(merged.iter().map(|(p, _)| p)).chain(overlaps.iter().map(|o| &o.0));
+            for p in touched {
+                let blob = if Path::new(&top).join(p).is_file() {
+                    let (out, err, ok) = git_raw(&git, &top, &["hash-object", "-w", "--no-filters", "--", p])?;
+                    if !ok {
+                        return Err(format!("{} : {}", p, err.trim()));
+                    }
+                    String::from_utf8_lossy(&out).trim().to_string()
+                } else {
+                    "-".to_string()
+                };
+                m.push_str(&format!("F\t{}\t{}\n", blob, p));
+            }
+            for (p, ..) in &overlaps {
+                let ls = git_read(&git, &top, &["-c", "core.quotepath=false", "ls-files", "-s", "--", &top_spec(p)])?;
+                let entry = ls
+                    .lines()
+                    .find_map(|l| {
+                        let (meta, _) = l.split_once('\t')?;
+                        let mut it = meta.split_whitespace();
+                        let (mode, sha, stage) = (it.next()?, it.next()?, it.next()?);
+                        (stage == "0").then(|| format!("{} {}", mode, sha))
+                    })
+                    .unwrap_or_else(|| "-".to_string());
+                m.push_str(&format!("I\t{}\t{}\n", entry, p));
+            }
+            std::fs::write(&marker, m).map_err(|e| format!("Écriture de {} impossible : {}", marker.display(), e))?;
+        }
+        if !to_apply.is_empty() {
+            let mut args: Vec<&str> = vec!["apply", "--whitespace=nowarn"];
+            args.extend(to_apply.iter().map(String::as_str));
+            args.push("--");
+            args.push(&file);
+            let (_, err, ok) = git_raw(&git, &top, &args)?;
+            if !ok {
+                if !overlaps.is_empty() {
+                    let gd = git_read(&git, &top, &["rev-parse", "--absolute-git-dir"]).unwrap_or_default();
+                    let _ = std::fs::remove_file(PathBuf::from(gd.trim()).join(PATCH_MARKER));
+                }
+                return Err(format!("Échec de l'application du patch :\n{}", err.trim()));
+            }
+        }
+        for (p, data) in &merged {
+            let dest = Path::new(&top).join(p);
+            std::fs::write(&dest, data).map_err(|e| format!("Écriture de {} impossible : {}", p, e))?;
+        }
+        // Conflits : stages 1/2/3 dans l'index (comme un merge) et fichier avec
+        // marqueurs dans la copie de travail.
+        let mut info: Vec<u8> = Vec::new();
+        for (p, data, mode, base, ours, theirs) in &overlaps {
+            info.extend_from_slice(format!("0 {}\t{}\0", "0".repeat(40), p).as_bytes());
+            for (stage, blob) in [(1, base), (2, ours), (3, theirs)] {
+                info.extend_from_slice(format!("{} {} {}\t{}\0", mode, blob, stage, p).as_bytes());
+            }
+            std::fs::write(Path::new(&top).join(p), data).map_err(|e| format!("Écriture de {} impossible : {}", p, e))?;
+        }
+        if !info.is_empty() {
+            git_stdin(&git, &top, &["update-index", "-z", "--index-info"], &info)?;
+        }
+        Ok(ApplyPatchResult {
+            paths,
+            skipped,
+            merged: merged.into_iter().map(|(p, _)| p).collect(),
+            conflicts: overlaps.into_iter().map(|o| o.0).collect(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Fichiers modifiés par un commit, comparé à son 1er parent (`parent` vide :
 /// commit racine).
 #[tauri::command]
@@ -2341,7 +2887,9 @@ struct ConflictFile {
 
 #[derive(Serialize)]
 struct MergeState {
-    /// "merge" | "rebase" | "cherry-pick" | "revert" | "" (aucune opération).
+    /// "merge" | "rebase" | "cherry-pick" | "revert" | "stash" (réapplication
+    /// des modifications locales en conflit, ex. après un pull --autostash) |
+    /// "" (aucune opération).
     operation: String,
     /// Libellé de HEAD (stage 2).
     ours_label: String,
@@ -2479,6 +3027,31 @@ async fn git_merge_state(git: String, path: String) -> Result<MergeState, String
                 "3" => c.theirs = true,
                 _ => {}
             }
+        }
+        // Application d'un patch en conflit (DevLauncher) : active tant qu'un de
+        // ses fichiers est en conflit ou indexé (résolu, pas encore finalisé).
+        if operation.is_empty() {
+            if let Some(m) = read_patch_marker(&gd) {
+                let specs: Vec<String> = m.index.iter().map(|(p, _)| top_spec(p)).collect();
+                let pending = conflicts.iter().any(|c| m.index.iter().any(|(p, _)| p == &c.path)) || {
+                    let mut args = vec!["diff", "--cached", "--quiet", "--"];
+                    args.extend(specs.iter().map(String::as_str));
+                    !specs.is_empty() && !git_raw(&git, &top, &args).map(|r| r.2).unwrap_or(true)
+                };
+                if pending {
+                    operation = "patch".into();
+                    ours_label = "copie de travail".into();
+                    theirs_label = format!("patch {}", m.name);
+                } else {
+                    let _ = std::fs::remove_file(gd.join(PATCH_MARKER)); // marqueur périmé
+                }
+            }
+        }
+        // Conflits sans opération en cours : réapplication d'un stash (autostash
+        // d'un pull / rebase, ou stash apply) : HEAD = à jour, stash = vos modifs.
+        if operation.is_empty() && !conflicts.is_empty() {
+            operation = "stash".into();
+            theirs_label = "vos modifications locales".into();
         }
         Ok(MergeState {
             operation,
@@ -2630,6 +3203,12 @@ async fn git_resolve_side(git: String, path: String, files: Vec<String>, side: S
 #[tauri::command]
 async fn git_merge_action(git: String, path: String, operation: String, action: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if operation == "stash" {
+            return stash_conflict_action(&git, &path, &action);
+        }
+        if operation == "patch" {
+            return patch_conflict_action(&git, &path, &action);
+        }
         let op = match operation.as_str() {
             "merge" | "rebase" | "cherry-pick" | "revert" => operation.as_str(),
             _ => return Err("Aucune opération git en cours.".to_string()),
@@ -2643,6 +3222,41 @@ async fn git_merge_action(git: String, path: String, operation: String, action: 
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Fin d'une réapplication de stash en conflit (autostash d'un pull).
+/// "continue" : tous les conflits résolus → les fichiers sortent de l'index
+/// (modifications locales, comme avant le pull) et l'autostash est supprimé.
+/// "abort" : remet la copie de travail à HEAD ; les modifications restent dans
+/// le stash (refusé si le dernier stash n'est pas l'autostash).
+fn stash_conflict_action(git: &str, path: &str, action: &str) -> Result<String, String> {
+    let top = git_toplevel(git, path)?;
+    let top = top.to_string_lossy().into_owned();
+    let unmerged = git_read(git, &top, &["ls-files", "-u"])?;
+    let top_stash = git_read(git, &top, &["log", "-g", "-1", "--format=%gs", "refs/stash"]).unwrap_or_default();
+    let is_autostash = top_stash.trim() == "autostash";
+    match action {
+        "continue" => {
+            if !unmerged.trim().is_empty() {
+                return Err("Il reste des fichiers en conflit.".into());
+            }
+            git_run(git, &top, &["reset", "-q"])?;
+            if is_autostash {
+                git_run(git, &top, &["stash", "drop", "-q"])?;
+                Ok("Vos modifications locales ont été réappliquées.".into())
+            } else {
+                Ok("Conflits résolus : les fichiers restent dans vos modifications.".into())
+            }
+        }
+        "abort" => {
+            if !is_autostash {
+                return Err("Le dernier stash n'est pas l'autostash du pull : annulation refusée pour ne rien perdre. Résolvez les conflits.".into());
+            }
+            git_run(git, &top, &["reset", "-q", "--hard", "HEAD"])?;
+            Ok("Réapplication annulée : vos modifications sont conservées dans le stash (stash@{0}, « git stash pop » pour les reprendre).".into())
+        }
+        _ => Err("Action inconnue.".into()),
+    }
 }
 
 #[derive(Serialize)]
@@ -7193,6 +7807,9 @@ pub fn run() {
             git_refs,
             git_ls_files,
             git_commit_changes,
+            git_format_patch,
+            git_changes_patch,
+            git_apply_patch,
             git_commit_diff,
             git_commit_file_versions,
             git_file_versions,
