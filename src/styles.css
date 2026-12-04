@@ -4379,6 +4379,81 @@ button.db-table {
 .dbsql-input:focus {
   border-color: var(--accent);
 }
+
+/* Autocomplétion SQL (éditeur SQL, barre de filtre) : liste qui suit le curseur */
+.sqlac {
+  position: fixed;
+  z-index: 2000;
+  min-width: 220px;
+  max-width: 460px;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  padding: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+.sqlac-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--text);
+  white-space: nowrap;
+}
+.sqlac-item.on {
+  background: var(--accent);
+  color: #fff;
+}
+.sqlac-ico {
+  flex-shrink: 0;
+  width: 16px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.sqlac-keyword {
+  color: #c678dd;
+}
+.sqlac-table {
+  color: var(--yellow);
+}
+.sqlac-column {
+  color: var(--accent);
+}
+.sqlac-alias {
+  color: var(--green);
+}
+.sqlac-function {
+  color: #56b6c2;
+}
+.sqlac-item.on .sqlac-ico,
+.sqlac-item.on .sqlac-detail {
+  color: #fff;
+}
+.sqlac-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sqlac-label b {
+  font-weight: 700;
+}
+.sqlac-detail {
+  flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 11px;
+}
 .dbsql-toolbar {
   display: flex;
   align-items: center;

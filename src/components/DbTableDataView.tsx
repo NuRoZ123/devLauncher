@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { DbDriver, DbEditor, DbFkRef, DbRowUpdate } from "../types";
+import { completeFilter } from "../sqlComplete";
+import { useAutocomplete } from "./SqlAutocomplete";
 
 export interface DbDataState {
   projectId: string;
@@ -129,6 +131,10 @@ export function DbTableDataView({
   const [filterDraft, setFilterDraft] = useState(state.filter);
   useEffect(() => setFilterDraft(state.filter), [state.filter]);
   const filterRef = useRef<HTMLInputElement | null>(null);
+  // Autocomplétion du filtre : seulement les colonnes de cette table.
+  const filterAc = useAutocomplete(filterRef, (text, pos, mode) =>
+    completeFilter(text, pos, state.columns, mode),
+  );
 
   // Menu ouvert au clic sur un en-tête de colonne : conditions de filtre
   // pré-remplies + tri.
@@ -802,12 +808,18 @@ export function DbTableDataView({
             autoCapitalize="off"
             autoCorrect="off"
             value={filterDraft}
-            onChange={(e) => setFilterDraft(e.target.value)}
+            onChange={(e) => {
+              setFilterDraft(e.target.value);
+              filterAc.onChange(e);
+            }}
             onBlur={commitFilter}
             onKeyDown={(e) => {
+              if (filterAc.onKeyDown(e)) return;
               if (e.key === "Enter") commitFilter();
             }}
+            onMouseDown={filterAc.close}
           />
+          {filterAc.popup}
           {(filterDraft || state.filter) && (
             <button className="btn btn-ghost btn-sm" onClick={clearFilter} title="Effacer le filtre">
               Effacer

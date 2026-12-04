@@ -4283,7 +4283,15 @@ export default function App() {
                 projectId={pid}
                 onRun={(sql) => runDbSql(pid, sql)}
                 onApply={(table, columns, updates) => applySqlEdits(pid, table, columns, updates)}
-                onSchemaChanged={refreshWsTables}
+                onSchemaChanged={() => {
+                  void refreshWsTables();
+                  // Schéma complet déjà chargé : on le relit (colonnes de l'autocomplétion).
+                  if (graphThis.loaded) void loadDbGraph();
+                }}
+                driver={ws.driver}
+                tables={ws.tables}
+                graphTables={graphThis.tables}
+                onNeedSchema={ensureDbGraph}
               />
             </div>
           </DbWorkspaceView>

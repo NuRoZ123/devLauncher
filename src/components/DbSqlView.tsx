@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import type { DbEditor, DbRowUpdate, DbSqlColumn, DbSqlResult } from "../types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { DbDriver, DbEditor, DbGraphTable, DbRowUpdate, DbSqlColumn, DbSqlResult } from "../types";
+import { completeSql, type SqlSchemaTable } from "../sqlComplete";
 import { fromInputValue, toInputValue } from "./DbTableDataView";
+import { useAutocomplete } from "./SqlAutocomplete";
 
 interface Props {
   /** Identifiant de la base : la saisie est mémorisée par base. */
@@ -11,6 +13,14 @@ interface Props {
   onSchemaChanged?: () => void;
   /** Enregistre des modifications de cellules (lignes identifiées par clé primaire). */
   onApply: (table: string, columns: string[], updates: DbRowUpdate[]) => Promise<number>;
+  /** Pilote : citation des identifiants et mots-clés propres (ILIKE…). */
+  driver: DbDriver;
+  /** Noms des tables (toujours connus). */
+  tables: string[];
+  /** Tables avec leurs colonnes (schéma complet), vide tant qu'il n'est pas chargé. */
+  graphTables: DbGraphTable[];
+  /** Demande le chargement du schéma complet (colonnes) pour l'autocomplétion. */
+  onNeedSchema?: () => void;
 }
 
 const storeKey = (pid: string) => `devlauncher.sql.${pid}`;
@@ -25,7 +35,16 @@ function loadDraft(pid: string): string {
 }
 
 /** Interpréteur SQL brut : saisie libre, exécution, affichage des résultats. */
-export function DbSqlView({ projectId, onRun, onSchemaChanged, onApply }: Props) {
+export function DbSqlView({
+  projectId,
+  onRun,
+  onSchemaChanged,
+  onApply,
+  driver,
+  tables,
+  graphTables,
+  onNeedSchema,
+}: Props) {
   const [sql, setSql] = useState(() => loadDraft(projectId));
   const [running, setRunning] = useState(false);
   /** Erreur hors instruction (connexion, .env…). */
@@ -36,6 +55,16 @@ export function DbSqlView({ projectId, onRun, onSchemaChanged, onApply }: Props)
   /** Numéro d'exécution : remonte les tableaux (et vide leurs saisies) à chaque run. */
   const [runId, setRunId] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
+
+  // Schéma pour l'autocomplétion : colonnes du schéma complet, et les tables
+  // connues seulement par leur nom (schéma pas encore chargé) sans colonnes.
+  const schema = useMemo<SqlSchemaTable[]>(() => {
+    const out = graphTables.map((t) => ({ name: t.name, columns: t.columns.map((c) => c.name) }));
+    const known = new Set(out.map((t) => t.name));
+    for (const t of tables) if (!known.has(t)) out.push({ name: t, columns: [] });
+    return out;
+  }, [graphTables, tables]);
+  const ac = useAutocomplete(taRef, (text, pos, mode) => completeSql(text, pos, schema, driver, mode));
 
   useEffect(() => {
     try {
@@ -84,6 +113,7 @@ export function DbSqlView({ projectId, onRun, onSchemaChanged, onApply }: Props)
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (ac.onKeyDown(e)) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       run();
@@ -110,16 +140,24 @@ export function DbSqlView({ projectId, onRun, onSchemaChanged, onApply }: Props)
           ref={taRef}
           className="dbsql-input"
           spellCheck={false}
-          placeholder={"SELECT * FROM ma_table WHERE id = 1;\n\nCtrl+Entrée pour exécuter (la sélection seule si du texte est sélectionné)"}
+          placeholder={"SELECT * FROM ma_table WHERE id = 1;\n\nCtrl+Entrée pour exécuter (la sélection seule si du texte est sélectionné)\nCtrl+Espace pour l'autocomplétion"}
           value={sql}
-          onChange={(e) => setSql(e.target.value)}
+          onChange={(e) => {
+            setSql(e.target.value);
+            ac.onChange(e);
+          }}
           onKeyDown={onKeyDown}
+          onFocus={onNeedSchema}
+          onMouseDown={ac.close}
         />
+        {ac.popup}
         <div className="dbsql-toolbar">
           <button className="btn btn-primary btn-sm" onClick={run} disabled={running || !sql.trim()}>
             {running ? <span className="spinner" /> : "▶"} Exécuter
           </button>
-          <span className="muted dbsql-hint">Ctrl+Entrée · plusieurs instructions séparées par « ; »</span>
+          <span className="muted dbsql-hint">
+            Ctrl+Entrée · plusieurs instructions séparées par « ; » · Ctrl+Espace : complétion
+          </span>
           <span className="dbsql-spacer" />
           {elapsed !== null && !running && (
             <span className={failed || error ? "dbdata-del-error" : "muted"}>
