@@ -48,14 +48,14 @@ export function Setup({
           commande de démarrage des services.
         </p>
 
-        <label className="field">
+        <div className="field">
           <span>Projets</span>
           <small className="muted">
             Ajoutez un <b>projet</b> (un dossier = un projet), ou un <b>dossier parent</b> dont
             chaque sous-dossier devient un projet à typer (Service, Front ou Package).
           </small>
           <ProjectSources sources={sources} onChange={setSources} />
-        </label>
+        </div>
 
         <label className="field">
           <span>Chemin de Git Bash</span>

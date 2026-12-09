@@ -7,9 +7,28 @@ import {
   setCapturing,
   type Bindable,
 } from "../keybindings";
+import type { Project, ProjectKind } from "../types";
+import { Segmented, SettingsIcon } from "./SettingsUI";
+
+type Scope = "general" | "sequences" | "projects" | "reserved";
+
+const KIND_ICON: Record<ProjectKind, string> = {
+  service: "server",
+  front: "appWindow",
+  package: "box",
+  fullstack: "layers",
+};
+const KIND_COLOR: Record<ProjectKind, string> = {
+  service: "#6aa0ff",
+  front: "#c08cff",
+  package: "#4fd6a3",
+  fullstack: "#e6a94b",
+};
 
 interface Props {
   bindables: Bindable[];
+  /** Projets (pour l'icône de type dans la liste). */
+  projects?: Project[];
   /** id d'action → combinaison. */
   value: Record<string, string>;
   onChange: (next: Record<string, string>) => void;
@@ -29,12 +48,11 @@ function Keys({ combo }: { combo: string }) {
 
 // Onglet Réglages → Raccourcis : tableau de toutes les fonctionnalités, façon
 // réglages de jeu vidéo. Clic sur la case de touche → appuyer sur la combinaison.
-export function KeybindingsSettings({ bindables, value, onChange }: Props) {
+export function KeybindingsSettings({ bindables, projects = [], value, onChange }: Props) {
   const [query, setQuery] = useState("");
   const [capture, setCapture] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ id: string; text: string; error?: boolean } | null>(null);
-  // Groupes dépliés (Général + séquences générales ouverts par défaut).
-  const [open, setOpen] = useState<Set<string>>(() => new Set(["app", "gseq"]));
+  const [scope, setScope] = useState<Scope>("general");
 
   const labelOf = (id: string) => {
     const b = bindables.find((x) => x.id === id);
@@ -84,30 +102,122 @@ export function KeybindingsSettings({ bindables, value, onChange }: Props) {
     };
   }, [capture, value, onChange]);
 
-  const groups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const map = new Map<string, { label: string; items: Bindable[] }>();
-    for (const b of bindables) {
-      const hay = `${b.groupLabel} ${b.label} ${value[b.id] ?? ""}`.toLowerCase();
-      if (q && !hay.includes(q)) continue;
-      const g = map.get(b.group) ?? { label: b.groupLabel, items: [] };
-      g.items.push(b);
-      map.set(b.group, g);
-    }
-    return [...map.entries()];
-  }, [bindables, query, value]);
-
   // Raccourcis orphelins (projet ou action supprimés) : signalés pour nettoyage.
   const orphans = Object.keys(value).filter((id) => !bindables.some((b) => b.id === id));
   const assigned = Object.keys(value).length - orphans.length;
 
-  const toggle = (g: string) =>
-    setOpen((s) => {
-      const n = new Set(s);
-      if (n.has(g)) n.delete(g);
-      else n.add(g);
-      return n;
-    });
+  const q = query.trim().toLowerCase();
+  const matches = (b: Bindable) => !q || `${b.groupLabel} ${b.label} ${value[b.id] ?? ""}`.toLowerCase().includes(q);
+
+  const general = bindables.filter((b) => b.group === "app");
+  const gseqs = bindables.filter((b) => b.group === "gseq");
+  // Projets, dans l'ordre d'apparition, avec leurs raccourcis.
+  const projectGroups = useMemo(() => {
+    const map = new Map<string, { pid: string; name: string; items: Bindable[] }>();
+    for (const b of bindables) {
+      if (!b.group.startsWith("p|")) continue;
+      const g = map.get(b.group) ?? { pid: b.group.slice(2), name: b.groupLabel, items: [] };
+      g.items.push(b);
+      map.set(b.group, g);
+    }
+    return [...map.entries()].map(([key, g]) => ({ key, ...g }));
+  }, [bindables]);
+
+  const countOf = (items: Bindable[]) => items.filter((b) => value[b.id]).length;
+  const [selProject, setSelProject] = useState<string | null>(null);
+  const currentProject = projectGroups.find((g) => g.key === selProject) ?? projectGroups[0];
+
+  function row(b: Bindable, label = b.label) {
+    const combo = value[b.id];
+    const isCap = capture === b.id;
+    return (
+      <div className={"kb-row" + (isCap ? " on" : "")} key={b.id}>
+        <span className="kb-label">{label}</span>
+        <button
+          className={"kb-bind" + (isCap ? " capturing" : "") + (combo ? "" : " empty")}
+          onClick={() => {
+            setNotice(null);
+            setCapture(isCap ? null : b.id);
+          }}
+          title="Cliquer puis appuyer sur la combinaison — Échap : annuler, Suppr : effacer"
+        >
+          {isCap ? <span className="kb-wait">Appuyez sur une touche…</span> : combo ? <Keys combo={combo} /> : "—"}
+        </button>
+        <button
+          className="btn btn-ghost btn-sm kb-clear"
+          disabled={!combo}
+          title="Effacer ce raccourci"
+          onClick={() => {
+            const next = { ...value };
+            delete next[b.id];
+            onChange(next);
+          }}
+        >
+          ×
+        </button>
+        {notice?.id === b.id && (
+          <span className={"kb-notice" + (notice.error ? " error" : "")}>{notice.text}</span>
+        )}
+      </div>
+    );
+  }
+
+  /** Carte de raccourcis avec intitulé facultatif. */
+  function block(title: string | null, items: Bindable[], empty?: string) {
+    if (items.length === 0 && !empty) return null;
+    return (
+      <div className="kb-block" key={title ?? "block"}>
+        {title && <div className="kb-block-title">{title}</div>}
+        <div className="kb-card">
+          {items.length === 0 ? <div className="kb-empty">{empty}</div> : items.map((b) => row(b))}
+        </div>
+      </div>
+    );
+  }
+
+  /** Raccourcis d'un projet rangés par thème (clé après `p|<pid>|`). */
+  function projectBlocks(items: Bindable[]) {
+    const keyOf = (b: Bindable) => b.id.split("|").slice(2).join("|");
+    const launch = items.filter((b) => ["start", "stop", "toggle"].includes(keyOf(b)));
+    const actions = items.filter((b) => keyOf(b).startsWith("a|"));
+    const seqs = items.filter((b) => keyOf(b).startsWith("s|"));
+    const nav = items.filter((b) => !launch.includes(b) && !actions.includes(b) && !seqs.includes(b));
+    return (
+      <>
+        {block("Lancement", launch)}
+        {block("Ouvrir", nav)}
+        {block("Actions", actions)}
+        {block("Séquences", seqs)}
+      </>
+    );
+  }
+
+  const tabs: { value: Scope; label: string }[] = [
+    { value: "general", label: `Général${countOf(general) ? ` · ${countOf(general)}` : ""}` },
+    { value: "sequences", label: `Séquences${countOf(gseqs) ? ` · ${countOf(gseqs)}` : ""}` },
+    {
+      value: "projects",
+      label: `Projets${countOf(projectGroups.flatMap((g) => g.items)) ? ` · ${countOf(projectGroups.flatMap((g) => g.items))}` : ""}`,
+    },
+    { value: "reserved", label: "Intégrés" },
+  ];
+
+  // Recherche : résultats de toutes les catégories, rangés par section.
+  function searchResults() {
+    const g = general.filter(matches);
+    const sq = gseqs.filter(matches);
+    const ps = projectGroups
+      .map((pg) => ({ ...pg, items: pg.items.filter(matches) }))
+      .filter((pg) => pg.items.length > 0);
+    if (g.length + sq.length + ps.length === 0) return <div className="kb-empty">Aucune action ne correspond.</div>;
+    return (
+      <>
+        {block("Général", g)}
+        {block("Séquences générales", sq)}
+        {ps.map((pg) => block(`Projet · ${pg.name}`, pg.items))}
+      </>
+    );
+  }
 
   return (
     <div className="kb-settings">
@@ -119,7 +229,7 @@ export function KeybindingsSettings({ bindables, value, onChange }: Props) {
           onChange={(e) => setQuery(e.target.value)}
           spellCheck={false}
         />
-        <span className="muted">{assigned} raccourci(s) attribué(s)</span>
+        <span className="muted">{assigned} attribué(s)</span>
         {orphans.length > 0 && (
           <button
             className="btn btn-ghost btn-sm"
@@ -144,90 +254,75 @@ export function KeybindingsSettings({ bindables, value, onChange }: Props) {
         </button>
       </div>
 
-      {groups.length === 0 && <div className="empty">Aucune action ne correspond.</div>}
+      {q ? (
+        searchResults()
+      ) : (
+        <>
+          <Segmented value={scope} options={tabs} onChange={setScope} />
 
-      {groups.map(([g, { label, items }]) => {
-        const isOpen = open.has(g) || !!query.trim();
-        const count = items.filter((b) => value[b.id]).length;
-        return (
-          <div className="kb-group" key={g}>
-            <button className="kb-group-head" onClick={() => toggle(g)}>
-              <span className="kb-caret">{isOpen ? "▾" : "▸"}</span>
-              <span className="kb-group-name">{label}</span>
-              {count > 0 && <span className="chip">{count}</span>}
-            </button>
-            {isOpen && (
-              <div className="kb-rows">
-                {items.map((b) => {
-                  const combo = value[b.id];
-                  const isCap = capture === b.id;
-                  return (
-                    <div className={"kb-row" + (isCap ? " on" : "")} key={b.id}>
-                      <span className="kb-label">{b.label}</span>
+          {scope === "general" && (
+            <>
+              <p className="kb-intro">Actions de l'application, disponibles partout.</p>
+              {block(null, general)}
+            </>
+          )}
+
+          {scope === "sequences" && (
+            <>
+              <p className="kb-intro">Séquences générales, jouées sur leurs projets cibles.</p>
+              {block(null, gseqs, "Aucune séquence générale. Créez-en dans Réglages → Séquences → Générales.")}
+            </>
+          )}
+
+          {scope === "projects" &&
+            (projectGroups.length === 0 ? (
+              <div className="kb-empty">Aucun projet détecté.</div>
+            ) : (
+              <div className="kb-split">
+                <div className="kb-plist">
+                  {projectGroups.map((g) => {
+                    const kind = projects.find((p) => p.id === g.pid)?.kind ?? "service";
+                    const n = countOf(g.items);
+                    return (
                       <button
-                        className={"kb-bind" + (isCap ? " capturing" : "") + (combo ? "" : " empty")}
-                        onClick={() => {
-                          setNotice(null);
-                          setCapture(isCap ? null : b.id);
-                        }}
-                        title="Cliquer puis appuyer sur la combinaison — Échap : annuler, Suppr : effacer"
+                        key={g.key}
+                        className={"kb-pitem" + (currentProject?.key === g.key ? " on" : "")}
+                        onClick={() => setSelProject(g.key)}
                       >
-                        {isCap ? (
-                          <span className="kb-wait">Appuyez sur une touche…</span>
-                        ) : combo ? (
-                          <Keys combo={combo} />
-                        ) : (
-                          "—"
-                        )}
-                      </button>
-                      <button
-                        className="btn btn-ghost btn-sm kb-clear"
-                        disabled={!combo}
-                        title="Effacer ce raccourci"
-                        onClick={() => {
-                          const next = { ...value };
-                          delete next[b.id];
-                          onChange(next);
-                        }}
-                      >
-                        ×
-                      </button>
-                      {notice?.id === b.id && (
-                        <span className={"kb-notice" + (notice.error ? " error" : "")}>
-                          {notice.text}
+                        <span className="kb-picon" style={{ color: KIND_COLOR[kind] }}>
+                          <SettingsIcon name={KIND_ICON[kind]} size={15} />
                         </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      })}
-
-      <div className="kb-group">
-        <button className="kb-group-head" onClick={() => toggle("reserved")}>
-          <span className="kb-caret">{open.has("reserved") ? "▾" : "▸"}</span>
-          <span className="kb-group-name">Raccourcis intégrés (non modifiables)</span>
-        </button>
-        {open.has("reserved") && (
-          <div className="kb-rows">
-            {RESERVED.map((r) => (
-              <div className="kb-row kb-reserved" key={r.combo}>
-                <span className="kb-label">{r.label}</span>
-                <span className="kb-bind static">
-                  <Keys combo={r.combo} />
-                </span>
+                        <span className="kb-pname">{g.name}</span>
+                        {n > 0 && <span className="kb-pcount">{n}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="kb-pdetail">{currentProject && projectBlocks(currentProject.items)}</div>
               </div>
             ))}
-          </div>
-        )}
-      </div>
+
+          {scope === "reserved" && (
+            <>
+              <p className="kb-intro">Raccourcis intégrés à l'application, non modifiables.</p>
+              <div className="kb-card">
+                {RESERVED.map((r) => (
+                  <div className="kb-row kb-reserved" key={r.combo}>
+                    <span className="kb-label">{r.label}</span>
+                    <span className="kb-bind static">
+                      <Keys combo={r.combo} />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </>
+      )}
 
       <p className="muted kb-help">
-        Les touches simples (sans Ctrl / Alt / Win) n'agissent pas pendant la saisie dans un champ ;
-        les combinaisons avec Ctrl, Alt, Win ou une touche F fonctionnent partout.
+        Les touches simples (sans Ctrl / Alt / Win) n'agissent pas pendant la saisie dans un champ ; les combinaisons
+        avec Ctrl, Alt, Win ou une touche F fonctionnent partout.
       </p>
     </div>
   );

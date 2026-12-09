@@ -75,7 +75,7 @@ const RULES: Rule[] = [
   // Sous-onglets : entrée seulement (le renommage remplace l'onglet par un champ).
   { sel: ".console-subtab", kind: "collapse-x" },
   // Pages et onglets
-  { sel: ".settings, .stats-page, .main, .gh, .settings-inner > :not(.settings-close):not(.settings-tabs)", kind: "view" },
+  { sel: ".settings, .prefs, .prefs-body, .pdpage, .stats-page, .main, .gh, .settings-inner > :not(.settings-close):not(.settings-tabs)", kind: "view" },
   { sel: ".dbws-tabpanel, .dbsub-panel", kind: "view", toggle: true },
 ];
 

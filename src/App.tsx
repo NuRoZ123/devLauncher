@@ -52,6 +52,7 @@ import { getMotionDuration, setMotionDuration, MOTION_DEFAULT_MS, MOTION_MAX_MS 
 import { DEFAULT_PROTECTED_BRANCHES } from "./protectedBranches";
 import { BranchPatternList } from "./components/BranchPatternList";
 import { KeybindingsSettings } from "./components/KeybindingsSettings";
+import { IconBubble, Segmented, SettingRow, SettingsGroup, SettingsIcon, SwitchRow } from "./components/SettingsUI";
 import {
   resolveLayout,
   createFolder as createFolderLayout,
@@ -347,6 +348,15 @@ export default function App() {
   const [view, setView] = useState<"dashboard" | "settings" | "stats">("dashboard");
   // Page de détail d'un projet : suivi par chemin (stable même si le type/id change).
   const [detailPath, setDetailPath] = useState<string | null>(null);
+  // Fiche projet ouverte depuis les Réglages : le retour y ramène.
+  const [detailFromSettings, setDetailFromSettings] = useState(false);
+  const closeDetail = useCallback(() => {
+    setDetailPath(null);
+    setDetailFromSettings((from) => {
+      if (from) setView("settings");
+      return false;
+    });
+  }, []);
   // Page des modifications git d'un projet (clic sur la pastille « non commité »).
   const [gitChangesPath, setGitChangesPath] = useState<string | null>(null);
 
@@ -690,11 +700,11 @@ export default function App() {
       else if (jobsOpen) setJobsOpen(false);
       else if (view !== "dashboard") setView("dashboard");
       else if (gitChangesPath) setGitChangesPath(null);
-      else if (detailPath) setDetailPath(null);
+      else if (detailPath) closeDetail();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dbWs, dbWsHidden, jobsOpen, view, detailPath, gitChangesPath]);
+  }, [dbWs, dbWsHidden, jobsOpen, view, detailPath, gitChangesPath, closeDetail]);
 
   // Repli copier/couper : dans la WebView, Ctrl/Cmd+C ne recopie pas toujours le
   // contenu d'un champ. On force l'action via execCommand (idempotent : si la
@@ -2893,6 +2903,39 @@ export default function App() {
     [config, persist],
   );
 
+  // Retrait d'un projet depuis sa fiche : retire sa source (projet seul) ou
+  // ignore le sous-dossier (dossier parent). Rien pour une partie de full-stack.
+  const projectRemoval = (p: Project) => {
+    if (!config || p.id.startsWith("fullstack:")) return undefined;
+    const sources = config.sources ?? [];
+    const single = sources.find((s) => s.mode === "single" && samePath(s.path, p.path));
+    if (single) {
+      return {
+        label: "Retirer le projet",
+        desc: "Retire ce dossier de DevLauncher (les fichiers ne sont pas touchés). Il pourra être ré-ajouté.",
+        run: () => {
+          if (!confirm(`Retirer « ${p.name} » de DevLauncher ?`)) return;
+          void persist({ ...config, sources: sources.filter((s) => s !== single) });
+        },
+      };
+    }
+    const parent = sources.find((s) => s.mode === "parent" && samePath(s.path, dirname(p.path)));
+    if (!parent) return undefined;
+    return {
+      label: "Ignorer ce sous-dossier",
+      desc: `Masque ce projet du dossier « ${basename(parent.path)} ». Réactivable dans Réglages → Projets.`,
+      run: () => {
+        if (!confirm(`Ignorer « ${p.name} » ?`)) return;
+        void persist({
+          ...config,
+          sources: sources.map((s) =>
+            s === parent ? { ...s, overrides: { ...(s.overrides ?? {}), [basename(p.path)]: "ignored" as const } } : s,
+          ),
+        });
+      },
+    };
+  };
+
   // Réglage d'URL locale (clic sur le port) : null = défaut (http, sans chemin).
   const setServiceUrl = useCallback(
     async (p: Project, v: ServiceUrl | null) => {
@@ -3204,9 +3247,9 @@ export default function App() {
   // Referme la page si son projet a disparu (source retirée), hors période de scan.
   useEffect(() => {
     if (detailPath && !scanning && !allProjects.some((p) => p.path === detailPath)) {
-      setDetailPath(null);
+      closeDetail();
     }
-  }, [detailPath, scanning, allProjects]);
+  }, [detailPath, scanning, allProjects, closeDetail]);
 
   // Projet dont on affiche les modifications git (même suivi par chemin).
   const gitChangesProject = gitChangesPath
@@ -3829,6 +3872,12 @@ export default function App() {
           projects={allProjects}
           onPersist={persist}
           onClose={() => setView("dashboard")}
+          onOpenProject={(p) => {
+            setDetailFromSettings(true);
+            setGitChangesPath(null);
+            setDetailPath(p.path);
+            setView("dashboard");
+          }}
         />
       ) : view === "stats" ? (
         <StatsView projects={allProjects} onClose={() => setView("dashboard")} />
@@ -3876,8 +3925,11 @@ export default function App() {
           dbDisabled={!!config.db_disabled?.[detailProject.id]}
           running={running.has(detailProject.id)}
           busy={busy[detailProject.id]}
-          onBack={() => setDetailPath(null)}
+          backLabel={detailFromSettings ? "Réglages" : "Tableau de bord"}
+          onBack={closeDetail}
           onChangeType={changeProjectType}
+          onSaveServiceUrl={setServiceUrl}
+          removal={projectRemoval(detailProject)}
           onSaveCommand={setProjectCommand}
           onSaveRepo={setProjectRepo}
           onStart={onStartRow}
@@ -4402,44 +4454,93 @@ export default function App() {
 }
 
 // ---------------------------------------------------------------------------
-// Vue Réglages
+// Vue Réglages : catégories à gauche (façon paramètres Android), contenu à droite
 // ---------------------------------------------------------------------------
 
 type SettingsTab =
-  | "general"
   | "projects"
-  | "startup"
   | "actions"
   | "sequences"
-  | "database"
+  | "git"
+  | "console"
+  | "system"
+  | "appearance"
+  | "mouse"
   | "shortcuts";
 
-const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
-  { id: "general", label: "Général" },
-  { id: "projects", label: "Projets" },
-  { id: "startup", label: "Démarrage" },
-  { id: "actions", label: "Actions" },
-  { id: "sequences", label: "Séquences" },
-  { id: "database", label: "Base de données" },
-  { id: "shortcuts", label: "⌨ Raccourcis" },
+interface SettingsCategory {
+  id: SettingsTab;
+  label: string;
+  desc: string;
+  icon: string;
+  color: string;
+  /** Mots-clés supplémentaires pour la recherche. */
+  keywords: string;
+}
+
+const SETTINGS_SECTIONS: { title: string; items: SettingsCategory[] }[] = [
+  {
+    title: "Espace de travail",
+    items: [
+      { id: "projects", label: "Projets", desc: "Sources, démarrage, URL, BDD", icon: "folder", color: "#4f8cff", keywords: "dossier parent source scan url port http https localhost ouvrir front service package commande start npm exception lancer démarrer démarrage base de données bdd sql mariadb postgres connexion" },
+      { id: "actions", label: "Actions", desc: "Actions personnalisées, couleurs", icon: "zap", color: "#e3b341", keywords: "couleur menu commande npm tests nettoyage fixes" },
+      { id: "sequences", label: "Séquences", desc: "Enchaînements d'actions", icon: "link", color: "#b49cff", keywords: "séquence étapes générale enchaîner plusieurs projets" },
+    ],
+  },
+  {
+    title: "Outils",
+    items: [
+      { id: "git", label: "Git", desc: "git.exe, branches protégées", icon: "branch", color: "#f0883e", keywords: "branche protégée commit push pull exécutable chemin release main master" },
+      { id: "console", label: "Console", desc: "Retour à la ligne, JSON", icon: "terminal", color: "#56d4dd", keywords: "logs lignes json couleurs wrap" },
+      { id: "system", label: "Système", desc: "Git Bash, Windows, notifications", icon: "monitor", color: "#8b9cb3", keywords: "bash chemin démarrage windows autostart badges succès notifier trophée" },
+    ],
+  },
+  {
+    title: "Interface",
+    items: [
+      { id: "appearance", label: "Animations", desc: "Durée des transitions", icon: "sparkles", color: "#a5d65c", keywords: "animation transition vitesse rapide lente aucune" },
+      { id: "mouse", label: "Souris", desc: "Défilement horizontal, molette", icon: "mouse", color: "#ff8a80", keywords: "molette défilement horizontal logitech mx master pouce scroll fluide" },
+      { id: "shortcuts", label: "Raccourcis clavier", desc: "Touches et macros", icon: "keyboard", color: "#79b8ff", keywords: "raccourci touche macro clavier keybinding" },
+    ],
+  },
 ];
+
+const SETTINGS_CATEGORIES = SETTINGS_SECTIONS.flatMap((s) => s.items);
+
+/** Minuscules sans accents, pour la recherche. */
+const normSearch = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "");
+
+// Dernière catégorie ouverte : on y revient à la réouverture des réglages.
+let lastSettingsTab: SettingsTab = "projects";
 
 function SettingsView({
   config,
   projects,
   onPersist,
   onClose,
+  onOpenProject,
 }: {
   config: Config;
   projects: Project[];
   onPersist: (c: Config) => Promise<void>;
   onClose: () => void;
+  /** Ouvre la fiche complète d'un projet (au clic dans l'arbre). */
+  onOpenProject: (p: Project) => void;
 }) {
   // Brouillon de travail : source de vérité pendant l'édition. La persistance est
   // automatique (immédiate sur ajout/suppression, différée sur la saisie de texte),
   // l'utilisateur n'a donc plus rien à « enregistrer ».
   const [draft, setDraft] = useState<Config>(config);
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTabState] = useState<SettingsTab>(lastSettingsTab);
+  const setTab = (t: SettingsTab) => {
+    lastSettingsTab = t;
+    setTabState(t);
+  };
+  const [search, setSearch] = useState("");
   const [seqTab, setSeqTab] = useState<"project" | "general">("project");
   const [autoStart, setAutoStart] = useState(false);
   // Réglages de défilement horizontal : propres au poste (localStorage), appliqués aussitôt.
@@ -4467,7 +4568,14 @@ function SettingsView({
     ...a,
     color: draft.action_colors[a.id],
   }));
-  const missingRequired = !draft.git_bash_path.trim() || !draft.start_command.trim();
+  const missingBash = !draft.git_bash_path.trim();
+  const missingCommand = !draft.start_command.trim();
+  const missingRequired = missingBash || missingCommand;
+  // Catégories dont un champ requis est vide (pastille d'alerte dans la liste).
+  const needsAttention: Partial<Record<SettingsTab, boolean>> = {
+    system: missingBash,
+    projects: missingCommand,
+  };
 
   useEffect(() => {
     autostart.isEnabled().then(setAutoStart).catch(() => {});
@@ -4562,214 +4670,262 @@ function SettingsView({
     }
   }
 
-  return (
-    <div className="settings">
-      <div className="settings-inner">
-        <button className="tab-close settings-close" onClick={onClose} title="Fermer">
-          ×
-        </button>
-        <div className="tabs settings-tabs">
-          {SETTINGS_TABS.map((t) => (
-            <button
-              key={t.id}
-              className={"tab" + (tab === t.id ? " on" : "")}
-              onClick={() => setTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+  // Recherche : filtre les catégories sur leur nom, leur résumé et leurs mots-clés.
+  const q = normSearch(search.trim());
+  const visibleSections = SETTINGS_SECTIONS.map((s) => ({
+    ...s,
+    items: q
+      ? s.items.filter((c) => normSearch(`${c.label} ${c.desc} ${c.keywords}`).includes(q))
+      : s.items,
+  })).filter((s) => s.items.length > 0);
 
-        {tab === "shortcuts" && (
-          <>
-            <h2>Raccourcis clavier</h2>
-            <p className="muted">
-              Attribuez une touche ou une combinaison à n'importe quelle fonctionnalité : actions
-              globales, séquences, et chaque action de chaque projet (vos « macros »).
-            </p>
-            <KeybindingsSettings
-              bindables={buildBindables(
-                projects,
-                settingsActions,
-                draft.sequences,
-                (pid) => !!draft.db_connections?.[pid],
-              )}
-              value={draft.keybindings ?? {}}
-              onChange={(next) => patch({ keybindings: next })}
-            />
-          </>
-        )}
+  const current = SETTINGS_CATEGORIES.find((c) => c.id === tab) ?? SETTINGS_CATEGORIES[0];
 
-        {tab === "projects" && (
+  function renderContent() {
+    switch (tab) {
+      case "projects":
+        return (
           <>
-            <h2>Projets</h2>
-            <p className="muted">
-              Ajoutez un <b>projet</b> (un dossier = un projet), ou un <b>dossier parent</b> dont
-              chaque sous-dossier devient un projet à typer (Service, Front ou Package). Les dossiers
-              parents sont réanalysés à chaque scan : un nouveau sous-dossier apparaît automatiquement.
+            <SettingsGroup title="Commande de démarrage par défaut">
+              <SettingRow
+                stacked
+                desc="Lancée via Git Bash dans le dossier de chaque projet démarrable. Un projet peut avoir sa propre commande : cliquez-le dans l'arbre."
+                error={missingCommand && "Champ requis pour enregistrer."}
+              >
+                <input
+                  className="plist-mono-input"
+                  value={draft.start_command}
+                  onChange={(e) => patch({ start_command: e.target.value }, true)}
+                  onBlur={() => void flush()}
+                  placeholder={START_COMMAND_PLACEHOLDER}
+                  spellCheck={false}
+                />
+              </SettingRow>
+            </SettingsGroup>
+
+            <h3 className="prefs-group-title prefs-tree-title">Projets</h3>
+            <p className="prefs-page-desc">
+              Un projet = un dossier. Un dossier parent : chaque sous-dossier devient un projet, réanalysé à chaque
+              scan. Cliquez un projet pour ouvrir sa fiche complète (type, démarrage, URL, dépôt, base de données) ; un dossier pour ses réglages.
             </p>
             <ProjectSources
               sources={draft.sources}
               onChange={(s) => patch({ sources: s })}
-              addButtonsOnTop
-            />
-            <h2>URL des services</h2>
-            <p className="muted settings-hint">
-              Un clic sur le port d'un service ou d'un front ouvre son URL locale. Choisissez
-              http ou https et la suite de l'URL (ex. <code>/api</code>). Aussi réglable par clic
-              droit sur le port, et un raccourci « Ouvrir l'URL » est disponible par projet dans
-              l'onglet Raccourcis.
-            </p>
-            {(() => {
-              const urlProjects = projects.filter(hasServiceUrl);
-              if (urlProjects.length === 0) {
-                return <p className="muted">Aucun service ou front avec un port détecté.</p>;
-              }
-              const urls = draft.service_urls ?? {};
-              const set = (pid: string, v: ServiceUrl, debounce = false) => {
+              projects={projects}
+              urls={draft.service_urls ?? {}}
+              onUrlChange={(pid, v, debounce) => {
                 const next = { ...(draftRef.current.service_urls ?? {}) };
                 if (isDefaultServiceUrl(v)) delete next[pid];
                 else next[pid] = v;
                 patch({ service_urls: next }, debounce);
-              };
-              return (
-                <div className="service-url-list">
-                  {urlProjects.map((p) => {
-                    const v = urls[p.id] ?? {};
-                    return (
-                      <div className="service-url-row" key={p.id}>
-                        <span className="service-url-name" title={p.path}>
-                          {p.name}
-                        </span>
-                        <select
-                          value={v.https ? "https" : "http"}
-                          onChange={(e) => set(p.id, { ...v, https: e.target.value === "https" })}
-                        >
-                          <option value="http">http</option>
-                          <option value="https">https</option>
-                        </select>
-                        <span className="muted service-url-host">localhost:{p.port}</span>
-                        <input
-                          value={v.path ?? ""}
-                          placeholder="/"
-                          spellCheck={false}
-                          onChange={(e) => set(p.id, { ...v, path: e.target.value }, true)}
-                        />
-                        <button
-                          className="btn btn-sm"
-                          title={serviceUrlFor(p, v) ?? ""}
-                          onClick={() => {
-                            const url = serviceUrlFor(p, v);
-                            if (url) void api.openUrl(url);
-                          }}
-                        >
-                          Ouvrir ↗
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })()}
+              }}
+              startCommand={draft.start_command}
+              commandOverrides={overrides}
+              onCommandChange={(pid, cmd, debounce) => {
+                const next = { ...draftRef.current.command_overrides };
+                if (cmd === null) delete next[pid];
+                else next[pid] = cmd;
+                patch({ command_overrides: next }, debounce);
+              }}
+              onCommandBlur={() => void flush()}
+              onOpenProject={onOpenProject}
+              dbDisabled={draft.db_disabled ?? {}}
+              dbConfigured={(pid) => !!draft.db_connections?.[pid]}
+              onDbToggle={(pid, on) => {
+                const next = { ...(draftRef.current.db_disabled ?? {}) };
+                if (on) delete next[pid];
+                else next[pid] = true;
+                patch({ db_disabled: next });
+              }}
+            />
           </>
-        )}
+        );
 
-        {tab === "general" && (
+      case "actions":
+        return (
           <>
-            <h2>Chemins</h2>
-            <label className="field">
-              <span>Chemin de Git Bash</span>
-              <div className="field-row">
-                <input
-                  value={draft.git_bash_path}
-                  onChange={(e) => patch({ git_bash_path: e.target.value }, true)}
-                  onBlur={() => void flush()}
-                />
-                <button
-                  className="btn"
-                  onClick={async () => {
-                    const p = await pickBashExe();
-                    if (p) patch({ git_bash_path: p });
-                  }}
-                >
-                  Parcourir…
-                </button>
+            <SettingsGroup
+              bare
+              title="Actions personnalisées"
+              desc="Proposées dans le menu Actions des projets et dans les séquences. Cliquez une action pour la modifier."
+            >
+              <CustomActionManager
+                actions={draft.custom_actions}
+                colors={draft.action_colors}
+                onChange={commitActions}
+                onColor={setColor}
+              />
+            </SettingsGroup>
+
+            <SettingsGroup title="Actions fixes" desc="Intégrées et non modifiables : seule leur couleur se règle.">
+              <div className="fixed-action-chips">
+                {CORE_ACTIONS.map((a) => (
+                  <div className="fixed-action-chip" key={a.id}>
+                    <ColorPicker value={draft.action_colors[a.id]} onChange={(c) => setColor(a.id, c)} />
+                    <span style={draft.action_colors[a.id] ? { color: draft.action_colors[a.id] } : undefined}>
+                      {a.label}
+                    </span>
+                  </div>
+                ))}
               </div>
-              {!draft.git_bash_path.trim() && (
-                <small className="field-error">Champ requis pour enregistrer.</small>
-              )}
-              <small className="muted">Utilisé pour les services et les actions.</small>
-            </label>
-            <label className="field">
-              <span>Chemin de git.exe</span>
-              <GitPathInput
-                value={draft.git_path ?? ""}
-                onChange={(v) => patch({ git_path: v }, true)}
-                onBlur={() => void flush()}
-                bash={draft.git_bash_path}
-              />
-              <small className="muted">
-                Appelé directement (sans Git Bash) par les fonctions git : branches, modifications, commit,
-                push/pull, conflits.{!draft.git_path?.trim() && " Non renseigné : git du PATH est utilisé."}
-              </small>
-            </label>
+            </SettingsGroup>
+          </>
+        );
 
-            <label className="autostart-row">
-              <input
-                type="checkbox"
-                checked={autoStart}
-                onChange={(e) => toggleAutoStart(e.target.checked)}
-              />
-              <span>Lancer DevLauncher au démarrage de Windows</span>
-            </label>
-            <label className="autostart-row">
-              <input
-                type="checkbox"
-                checked={statsNotify}
-                onChange={(e) => setNotify(e.target.checked)}
-              />
-              <span>Notifier les badges et succès débloqués (page 🏆)</span>
-            </label>
-
-            <h2>Git</h2>
-            <div className="field">
-              <span>Branches protégées</span>
-              <small className="muted">
-                Nom exact ou motif avec <code>*</code> (ex. <code>release/*</code>). Un commit ou un push direct sur
-                l'une d'elles — ou sur la branche principale du dépôt distant — demande confirmation.
-              </small>
-              <BranchPatternList
-                value={draft.protected_branches ?? DEFAULT_PROTECTED_BRANCHES}
-                defaults={DEFAULT_PROTECTED_BRANCHES}
-                onChange={(next) => patch({ protected_branches: next })}
+      case "sequences":
+        return (
+          <>
+            <div className="prefs-toolbar">
+              <Segmented
+                value={seqTab}
+                onChange={setSeqTab}
+                options={[
+                  { value: "project", label: "Par projet" },
+                  { value: "general", label: "Générales" },
+                ]}
               />
             </div>
-
-            <h2>Console</h2>
-            <label className="autostart-row">
-              <input
-                type="checkbox"
-                checked={draft.console_wrap ?? true}
-                onChange={(e) => patch({ console_wrap: e.target.checked })}
+            <SettingsGroup
+              bare
+              desc={
+                seqTab === "project"
+                  ? "Jouées depuis le menu Actions d'un projet ; elles s'arrêtent si une action échoue."
+                  : "Jouées depuis le menu ⛓ Séquences, sur plusieurs projets cibles à la fois."
+              }
+            >
+              <SequenceManager
+                sequences={draft.sequences}
+                mode={seqTab}
+                projects={projects}
+                actions={settingsActions}
+                onChange={commitSequences}
               />
-              <span>Retour à la ligne : les lignes longues ne dépassent pas de la console</span>
-            </label>
-            <label className="autostart-row">
-              <input
-                type="checkbox"
-                checked={draft.console_json ?? true}
-                onChange={(e) => patch({ console_json: e.target.checked })}
-              />
-              <span>Afficher les lignes JSON colorées et indentées</span>
-            </label>
+            </SettingsGroup>
+          </>
+        );
 
-            <h2>Animations</h2>
-            <label className="field">
-              <span>Durée des animations d'ouverture / fermeture</span>
-              <small className="muted">
-                Fenêtres, menus, panneaux, dossiers, onglets, notifications… À 0, plus aucune
-                animation (ni transition). Réglage propre à ce poste.
-              </small>
+      case "git":
+        return (
+          <>
+            <SettingsGroup title="Exécutable">
+              <SettingRow
+                stacked
+                title="Chemin de git.exe"
+                desc={
+                  <>
+                    Appelé directement (sans Git Bash) par les fonctions git : branches, modifications,
+                    commit, push/pull, conflits.
+                    {!draft.git_path?.trim() && " Non renseigné : git du PATH est utilisé."}
+                  </>
+                }
+              >
+                <GitPathInput
+                  value={draft.git_path ?? ""}
+                  onChange={(v) => patch({ git_path: v }, true)}
+                  onBlur={() => void flush()}
+                  bash={draft.git_bash_path}
+                />
+              </SettingRow>
+            </SettingsGroup>
+
+            <SettingsGroup title="Protection">
+              <SettingRow
+                stacked
+                title="Branches protégées"
+                desc={
+                  <>
+                    Nom exact ou motif avec <code>*</code> (ex. <code>release/*</code>). Un commit ou un
+                    push direct sur l'une d'elles, ou sur la branche principale du dépôt distant, demande
+                    confirmation.
+                  </>
+                }
+              >
+                <BranchPatternList
+                  value={draft.protected_branches ?? DEFAULT_PROTECTED_BRANCHES}
+                  defaults={DEFAULT_PROTECTED_BRANCHES}
+                  onChange={(next) => patch({ protected_branches: next })}
+                />
+              </SettingRow>
+            </SettingsGroup>
+          </>
+        );
+
+      case "console":
+        return (
+          <SettingsGroup title="Affichage">
+            <SwitchRow
+              title="Retour à la ligne"
+              desc="Les lignes longues sont coupées au lieu de dépasser de la console."
+              checked={draft.console_wrap ?? true}
+              onChange={(v) => patch({ console_wrap: v })}
+            />
+            <SwitchRow
+              title="JSON mis en forme"
+              desc="Les lignes JSON sont colorées et indentées."
+              checked={draft.console_json ?? true}
+              onChange={(v) => patch({ console_json: v })}
+            />
+          </SettingsGroup>
+        );
+
+      case "system":
+        return (
+          <>
+            <SettingsGroup title="Environnement">
+              <SettingRow
+                stacked
+                title="Chemin de Git Bash"
+                desc="Utilisé pour lancer les services et les actions."
+                error={missingBash && "Champ requis pour enregistrer."}
+              >
+                <div className="field-row">
+                  <input
+                    value={draft.git_bash_path}
+                    onChange={(e) => patch({ git_bash_path: e.target.value }, true)}
+                    onBlur={() => void flush()}
+                    spellCheck={false}
+                  />
+                  <button
+                    className="btn"
+                    onClick={async () => {
+                      const p = await pickBashExe();
+                      if (p) patch({ git_bash_path: p });
+                    }}
+                  >
+                    Parcourir…
+                  </button>
+                </div>
+              </SettingRow>
+            </SettingsGroup>
+
+            <SettingsGroup title="Windows">
+              <SwitchRow
+                title="Lancer au démarrage de Windows"
+                desc="DevLauncher s'ouvre automatiquement à l'ouverture de session."
+                checked={autoStart}
+                onChange={(v) => void toggleAutoStart(v)}
+              />
+            </SettingsGroup>
+
+            <SettingsGroup title="Notifications">
+              <SwitchRow
+                title="Badges et succès"
+                desc="Affiche une notification quand un badge ou un succès est débloqué (page 🏆)."
+                checked={statsNotify}
+                onChange={setNotify}
+              />
+            </SettingsGroup>
+          </>
+        );
+
+      case "appearance":
+        return (
+          <SettingsGroup title="Animations">
+            <SettingRow
+              stacked
+              title="Durée des animations d'ouverture / fermeture"
+              desc="Fenêtres, menus, panneaux, dossiers, onglets, notifications… À 0, plus aucune animation ni transition. Réglage propre à ce poste."
+            >
               <div className="field-row range-row">
                 <input
                   type="range"
@@ -4781,297 +4937,184 @@ function SettingsView({
                 />
                 <span className="range-value">{motionMs === 0 ? "Aucune" : `${motionMs} ms`}</span>
               </div>
-              <div className="field-row motion-presets">
-                {[
-                  { ms: 0, label: "Aucune" },
-                  { ms: 120, label: "Rapide" },
-                  { ms: MOTION_DEFAULT_MS, label: "Normale" },
-                  { ms: 320, label: "Lente" },
-                ].map((o) => (
-                  <button
-                    key={o.ms}
-                    type="button"
-                    className={"btn btn-ghost btn-sm" + (motionMs === o.ms ? " active" : "")}
-                    onClick={() => changeMotion(o.ms)}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-            </label>
-
-            <h2>Souris : défilement horizontal</h2>
-            <p className="muted">
-              Les tableaux, la console et les comparaisons défilent horizontalement avec une molette
-              inclinable, un pavé tactile ou <kbd>Maj</kbd> + molette.
-            </p>
-            <label className="field">
-              <span>Distance par cran de la molette de pouce</span>
-              <small className="muted">
-                Plus la valeur est grande, moins il faut tourner la molette. S'applique aux raccourcis
-                de la molette de pouce (voir ci-dessous).
-              </small>
-              <div className="field-row range-row">
-                <input
-                  type="range"
-                  min={HSCROLL_STEP_MIN}
-                  max={HSCROLL_STEP_MAX}
-                  step={20}
-                  value={hscroll.step}
-                  onChange={(e) => changeHscroll({ step: Number(e.target.value) })}
-                />
-                <span className="range-value">{hscroll.step} px</span>
-              </div>
-            </label>
-            <label className="autostart-row">
-              <input
-                type="checkbox"
-                checked={hscroll.smooth}
-                onChange={(e) => changeHscroll({ smooth: e.target.checked })}
+              <Segmented
+                value={String(motionMs)}
+                onChange={(v) => changeMotion(Number(v))}
+                options={[
+                  { value: "0", label: "Aucune" },
+                  { value: "120", label: "Rapide" },
+                  { value: String(MOTION_DEFAULT_MS), label: "Normale" },
+                  { value: "320", label: "Lente" },
+                ]}
               />
-              <span>Défilement fluide : chaque cran glisse au lieu de sauter</span>
-            </label>
-            <div className="help-block">
-              <b>Molette de pouce Logitech (MX Master…)</b>
-              <p className="muted">
-                Logi Options+ fabrique lui-même le défilement horizontal de la molette de pouce et,
-                dans DevLauncher, ne l'envoie presque jamais (sauf parfois après un clic droit). Pour un
-                défilement fiable, la molette de pouce doit envoyer des raccourcis clavier, que
-                DevLauncher traduit en défilement de la zone sous la souris :
-              </p>
-              <ol>
-                <li>Logi Options+ → la souris → <b>Applications</b> : ajouter DevLauncher.</li>
-                <li>
-                  Pour DevLauncher, <b>Molette de pouce</b> → <b>Personnalisé</b> (raccourci
-                  clavier).
-                </li>
-                <li>
-                  Défiler vers le haut : <kbd>Ctrl</kbd> + <kbd>Maj</kbd> + <kbd>Alt</kbd> +{" "}
-                  <kbd>Windows</kbd> + <kbd>←</kbd>
-                </li>
-                <li>
-                  Défiler vers le bas : <kbd>Ctrl</kbd> + <kbd>Maj</kbd> + <kbd>Alt</kbd> +{" "}
-                  <kbd>Windows</kbd> + <kbd>→</kbd>
-                </li>
-              </ol>
-              <p className="muted">
-                Diagnostic : <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>H</kbd> affiche les événements
-                de molette et de raccourci reçus (journal dans <code>%TEMP%\devlauncher-hwheel.log</code>).
-              </p>
-            </div>
-          </>
-        )}
+            </SettingRow>
+          </SettingsGroup>
+        );
 
-        {tab === "startup" && (
+      case "mouse":
+        return (
           <>
-            <h2>Démarrage</h2>
-            <label className="field">
-              <span>Commande de démarrage par défaut</span>
-              <small className="muted">
-                Exécutée dans le dossier de chaque projet démarrable (via Git Bash), sauf exception
-                ci-dessous. Aussi modifiable par clic droit sur « Tout démarrer ».
-              </small>
-              <div className="field-row">
-                <input
-                  value={draft.start_command}
-                  onChange={(e) => patch({ start_command: e.target.value }, true)}
-                  onBlur={() => void flush()}
-                  placeholder={START_COMMAND_PLACEHOLDER}
-                />
-              </div>
-              {!draft.start_command.trim() && (
-                <small className="field-error">Champ requis pour enregistrer.</small>
-              )}
-            </label>
-
-            <div className="field">
-              <span>Exceptions par projet</span>
-              <small className="muted">
-                Ces projets démarrent avec leur propre commande au lieu de la commande par défaut.
-                Aussi modifiable par clic droit sur le bouton « Démarrer » d'un projet.
-              </small>
-              {Object.entries(overrides).map(([id, cmd]) => (
-                <div className="field-row override-row" key={id}>
-                  <span className="override-name" title={id}>
-                    {projects.find((p) => p.id === id)?.name ?? id.split(":").pop() ?? id}
-                  </span>
+            <SettingsGroup title="Défilement horizontal">
+              <SettingRow
+                desc={
+                  <>
+                    Les tableaux, la console et les comparaisons défilent horizontalement avec une
+                    molette inclinable, un pavé tactile ou <kbd>Maj</kbd> + molette.
+                  </>
+                }
+              />
+              <SettingRow
+                stacked
+                title="Distance par cran de la molette de pouce"
+                desc="Plus la valeur est grande, moins il faut tourner la molette."
+              >
+                <div className="field-row range-row">
                   <input
-                    value={cmd}
-                    onChange={(e) => patch({ command_overrides: { ...overrides, [id]: e.target.value } }, true)}
-                    onBlur={() => void flush()}
-                    placeholder={START_COMMAND_PLACEHOLDER}
+                    type="range"
+                    min={HSCROLL_STEP_MIN}
+                    max={HSCROLL_STEP_MAX}
+                    step={20}
+                    value={hscroll.step}
+                    onChange={(e) => changeHscroll({ step: Number(e.target.value) })}
                   />
-                  <button
-                    className="btn btn-ghost"
-                    title="Supprimer l'exception (revient à la commande par défaut)"
-                    onClick={() => {
-                      const n = { ...overrides };
-                      delete n[id];
-                      patch({ command_overrides: n });
-                    }}
-                  >
-                    ✕
-                  </button>
+                  <span className="range-value">{hscroll.step} px</span>
                 </div>
-              ))}
-              <div className="field-row override-row">
-                <select
-                  value=""
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    if (id) patch({ command_overrides: { ...overrides, [id]: draft.start_command } });
-                  }}
-                >
-                  <option value="">+ Ajouter une exception…</option>
-                  {projects
-                    .filter(
-                      (p) =>
-                        p.kind !== "package" &&
-                        p.kind !== "fullstack" &&
-                        !(p.id in overrides),
-                    )
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                </select>
-              </div>
-            </div>
-          </>
-        )}
+              </SettingRow>
+              <SwitchRow
+                title="Défilement fluide"
+                desc="Chaque cran glisse au lieu de sauter."
+                checked={hscroll.smooth}
+                onChange={(v) => changeHscroll({ smooth: v })}
+              />
+            </SettingsGroup>
 
-        {tab === "actions" && (
-          <>
-            <h2>Actions</h2>
-            <p className="muted">
-              Actions (nom + commande) disponibles dans le menu Actions des projets et dans les
-              séquences. Les actions de base (npm, tests, nettoyage) sont modifiables et
-              supprimables ici. La pastille attribue une couleur au libellé (menu + séquences).
-              Décochez « Projets » pour réserver une action aux séquences (masquée du menu des
-              projets).
-            </p>
-            <CustomActionManager
-              actions={draft.custom_actions}
-              colors={draft.action_colors}
-              onChange={commitActions}
-              onColor={setColor}
-            />
-
-            <h2>Actions fixes</h2>
-            <p className="muted">
-              Actions intégrées non modifiables (Démarrer, Git…) — vous pouvez tout de même leur
-              attribuer une couleur.
-            </p>
-            <div className="fixed-actions">
-              {CORE_ACTIONS.map((a) => (
-                <div className="fixed-action-row" key={a.id}>
-                  <ColorPicker
-                    value={draft.action_colors[a.id]}
-                    onChange={(c) => setColor(a.id, c)}
-                  />
-                  <span
-                    className="fixed-action-label"
-                    style={draft.action_colors[a.id] ? { color: draft.action_colors[a.id] } : undefined}
-                  >
-                    {a.label}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        {tab === "sequences" && (
-          <>
-            <h2>Séquences d'actions</h2>
-            <div className="tabs">
-              <button
-                className={"tab" + (seqTab === "project" ? " on" : "")}
-                onClick={() => setSeqTab("project")}
+            <SettingsGroup title="Molette de pouce Logitech (MX Master…)">
+              <SettingRow
+                stacked
+                desc="Logi Options+ fabrique lui-même le défilement horizontal de la molette de pouce et, dans DevLauncher, ne l'envoie presque jamais. Pour un défilement fiable, faites-lui envoyer des raccourcis clavier, que DevLauncher traduit en défilement de la zone sous la souris :"
               >
-                Par projet
-              </button>
-              <button
-                className={"tab" + (seqTab === "general" ? " on" : "")}
-                onClick={() => setSeqTab("general")}
-              >
-                Générales
-              </button>
-            </div>
-            <p className="muted">
-              {seqTab === "project"
-                ? "Jouées depuis le menu Actions d'un projet. Elles s'arrêtent si une action échoue."
-                : "Jouées depuis le menu ⛓ Séquences, sur plusieurs projets à la fois. Une étape peut être une action ou une séquence existante. Choisissez ici les projets cibles."}
-            </p>
-            <SequenceManager
-              sequences={draft.sequences}
-              mode={seqTab}
+                <ol className="prefs-steps">
+                  <li>Logi Options+ → la souris → <b>Applications</b> : ajouter DevLauncher.</li>
+                  <li>
+                    Pour DevLauncher, <b>Molette de pouce</b> → <b>Personnalisé</b> (raccourci clavier).
+                  </li>
+                  <li>
+                    Défiler vers le haut : <kbd>Ctrl</kbd> + <kbd>Maj</kbd> + <kbd>Alt</kbd> +{" "}
+                    <kbd>Windows</kbd> + <kbd>←</kbd>
+                  </li>
+                  <li>
+                    Défiler vers le bas : <kbd>Ctrl</kbd> + <kbd>Maj</kbd> + <kbd>Alt</kbd> +{" "}
+                    <kbd>Windows</kbd> + <kbd>→</kbd>
+                  </li>
+                </ol>
+                <p className="prefs-row-desc">
+                  Diagnostic : <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>H</kbd> affiche les événements de
+                  molette et de raccourci reçus (journal dans <code>%TEMP%\devlauncher-hwheel.log</code>).
+                </p>
+              </SettingRow>
+            </SettingsGroup>
+          </>
+        );
+
+      case "shortcuts":
+        return (
+          <SettingsGroup
+            bare
+            desc="Attribuez une touche ou une combinaison à n'importe quelle fonctionnalité : actions globales, séquences, et chaque action de chaque projet (vos « macros »)."
+          >
+            <KeybindingsSettings
               projects={projects}
-              actions={settingsActions}
-              onChange={commitSequences}
+              bindables={buildBindables(
+                projects,
+                settingsActions,
+                draft.sequences,
+                (pid) => !!draft.db_connections?.[pid],
+              )}
+              value={draft.keybindings ?? {}}
+              onChange={(next) => patch({ keybindings: next })}
             />
-          </>
-        )}
+          </SettingsGroup>
+        );
+    }
+  }
 
-        {tab === "database" && (
-          <>
-            <h2>Services sans base de données</h2>
-            <p className="muted settings-hint">
-              Cochez un service pour indiquer qu'il n'a pas de base : son bouton base de
-              données est alors masqué dans la liste des projets.
-            </p>
-            {(() => {
-              const services = projects.filter((p) => p.kind === "service");
-              if (services.length === 0) {
-                return <p className="muted">Aucun service détecté.</p>;
-              }
-              const disabled = draft.db_disabled ?? {};
-              return (
-                <div className="db-disabled-list">
-                  {services.map((p) => (
-                    <label className="autostart-row" key={p.id}>
-                      <input
-                        type="checkbox"
-                        checked={!!disabled[p.id]}
-                        onChange={(e) => {
-                          const next = { ...(draftRef.current.db_disabled ?? {}) };
-                          if (e.target.checked) next[p.id] = true;
-                          else delete next[p.id];
-                          patch({ db_disabled: next });
-                        }}
-                      />
-                      <span>{p.name}</span>
-                      {draft.db_connections?.[p.id] && !disabled[p.id] && (
-                        <span className="chip chip-db-ok">connexion configurée</span>
-                      )}
-                    </label>
-                  ))}
-                </div>
-              );
-            })()}
-          </>
-        )}
-
-        <div className="settings-footer">
-          <span className={"settings-status" + (!pending && savedAt ? " saved" : "")}>
-            {missingRequired ? (
-              "⚠ Complétez les champs requis (onglet Général / Démarrage)"
-            ) : pending ? (
-              <>
-                <span className="spinner" /> Enregistrement…
-              </>
-            ) : savedAt ? (
-              "✓ Modifications enregistrées automatiquement"
-            ) : (
-              "Enregistrement automatique activé"
-            )}
-          </span>
-          <button className="btn btn-primary" onClick={onClose}>
-            Fermer
-          </button>
+  return (
+    <div className="prefs">
+      <aside className="prefs-nav">
+        <div className="prefs-nav-head">
+          <h1>Réglages</h1>
+          <div className="prefs-search">
+            <SettingsIcon name="search" size={15} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && visibleSections[0]) setTab(visibleSections[0].items[0].id);
+                if (e.key === "Escape") setSearch("");
+              }}
+              placeholder="Rechercher un réglage"
+              spellCheck={false}
+            />
+          </div>
         </div>
-      </div>
+
+        <nav className="prefs-nav-list">
+          {visibleSections.length === 0 && <p className="prefs-nav-empty">Aucun résultat</p>}
+          {visibleSections.map((s) => (
+            <div key={s.title} className="prefs-nav-section">
+              <div className="prefs-nav-section-title">{s.title}</div>
+              {s.items.map((c) => (
+                <button
+                  key={c.id}
+                  className={"prefs-nav-item" + (tab === c.id ? " on" : "")}
+                  onClick={() => setTab(c.id)}
+                >
+                  <IconBubble icon={c.icon} color={c.color} />
+                  <span className="prefs-nav-text">
+                    <span className="prefs-nav-label">{c.label}</span>
+                    <span className="prefs-nav-desc">{c.desc}</span>
+                  </span>
+                  {needsAttention[c.id] && (
+                    <span className="prefs-nav-alert" title="Champ requis à compléter">
+                      !
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+
+        <div className={"prefs-status" + (missingRequired ? " warn" : !pending && savedAt ? " saved" : "")}>
+          {missingRequired ? (
+            "⚠ Champs requis à compléter"
+          ) : pending ? (
+            <>
+              <span className="spinner" /> Enregistrement…
+            </>
+          ) : savedAt ? (
+            "✓ Modifications enregistrées"
+          ) : (
+            "Enregistrement automatique"
+          )}
+        </div>
+      </aside>
+
+      <main className="prefs-main">
+        <header className="prefs-header">
+          <IconBubble icon={current.icon} color={current.color} size="lg" />
+          <div>
+            <h2>{current.label}</h2>
+            <p>{current.desc}</p>
+          </div>
+          <button className="tab-close prefs-close" onClick={onClose} title="Fermer les réglages">
+            ×
+          </button>
+        </header>
+        <div className="prefs-body" key={tab}>
+          {renderContent()}
+        </div>
+      </main>
     </div>
   );
 }
