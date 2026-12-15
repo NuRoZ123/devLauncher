@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { buildRepoLinks, repoActions } from "../repo";
-import { hasServiceUrl, isDefaultServiceUrl, serviceUrlFor } from "../serviceUrl";
+import { canHavePort, detectedPort, hasServiceUrl, isDefaultServiceUrl, parsePort, serviceUrlFor } from "../serviceUrl";
 import type { Config, DbConnection, GitInfo, Project, ProjectKind, ServiceUrl } from "../types";
 import { IconBubble, IconButton, Segmented, SettingRow, SettingsGroup, SwitchRow } from "./SettingsUI";
 
@@ -98,6 +98,8 @@ export function ProjectDetail({
   const [cmdDraft, setCmdDraft] = useState(cmdOverride);
   const [repoDraft, setRepoDraft] = useState(repoOverride);
   const [pathDraft, setPathDraft] = useState(urlCfg.path ?? "");
+  const [portDraft, setPortDraft] = useState(urlCfg.port != null ? String(urlCfg.port) : "");
+  const detected = detectedPort(project);
 
   const effectiveUrl = repoOverride || git?.repo_url || "";
   const repoLinks = effectiveUrl ? buildRepoLinks(effectiveUrl, git?.branch) : null;
@@ -106,6 +108,12 @@ export function ProjectDetail({
   const localUrl = hasServiceUrl(project) ? serviceUrlFor(project, { ...urlCfg, path: pathDraft }) ?? "" : "";
 
   const saveUrl = (v: ServiceUrl) => onSaveServiceUrl(project, isDefaultServiceUrl(v) ? null : v);
+  // Port vide = retour au port détecté ; saisie invalide = on revient à la valeur enregistrée.
+  const commitPort = () => {
+    const port = parsePort(portDraft);
+    if (portDraft && port == null) return setPortDraft(urlCfg.port != null ? String(urlCfg.port) : "");
+    if (port !== urlCfg.port) saveUrl({ ...urlCfg, path: pathDraft, port });
+  };
   const status = busy ? "busy" : running ? "run" : "stop";
 
   return (
@@ -191,10 +199,10 @@ export function ProjectDetail({
               </SettingRow>
               <SettingRow title="Détecté" desc={project.scripts.length > 0 ? `Scripts : ${project.scripts.join(", ")}` : undefined}>
                 <div className="pdpage-chips">
-                  {project.port != null && <span className="chip">Port {project.port}</span>}
+                  {detected != null && <span className="chip">Port {detected}</span>}
                   {project.has_startup && <span className="chip">startup.sh</span>}
                   {project.has_package_json && <span className="chip">package.json</span>}
-                  {project.port == null && !project.has_startup && !project.has_package_json && (
+                  {detected == null && !project.has_startup && !project.has_package_json && (
                     <span className="muted">rien</span>
                   )}
                 </div>
@@ -202,6 +210,31 @@ export function ProjectDetail({
             </>
           )}
         </SettingsGroup>
+
+        {canHavePort(project) && (
+          <SettingsGroup title="Port" desc="Utilisé pour l'état du port, « Libérer », l'URL locale et {{baseUrl}} du client API.">
+            <SettingRow
+              stacked
+              title="Port du projet"
+              desc={
+                detected != null
+                  ? `Détecté : ${detected}. Un port saisi ici le remplace ; vide = détection automatique.`
+                  : "Aucun port détecté : saisissez-le ici."
+              }
+            >
+              <input
+                value={portDraft}
+                placeholder={detected != null ? String(detected) : "ex. 3000"}
+                inputMode="numeric"
+                maxLength={5}
+                spellCheck={false}
+                onChange={(e) => setPortDraft(e.target.value.replace(/\D/g, ""))}
+                onBlur={commitPort}
+                onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              />
+            </SettingRow>
+          </SettingsGroup>
+        )}
 
         {hasServiceUrl(project) && (
           <SettingsGroup title="URL locale" desc="Ouverte par un clic sur le port du projet dans le tableau de bord.">

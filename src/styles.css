@@ -4433,6 +4433,15 @@ button.db-table {
 .sqlac-function {
   color: #56b6c2;
 }
+.sqlac-var-request {
+  color: var(--accent);
+}
+.sqlac-var-collection {
+  color: var(--yellow);
+}
+.sqlac-var-env {
+  color: var(--green);
+}
 .sqlac-item.on .sqlac-ico,
 .sqlac-item.on .sqlac-detail {
   color: #fff;
@@ -6435,6 +6444,9 @@ html.no-motion *::after {
   flex: 1;
   min-width: 0;
 }
+.port-url-path input.input-invalid {
+  border-color: var(--red);
+}
 .port-url-preview {
   font-size: 11.5px;
   color: var(--text-dim);
@@ -7727,4 +7739,856 @@ select.chip-select option {
 /* Aucun dossier sélectionné : l'arbre occupe toute la carte. */
 .psources-split.no-detail {
   grid-template-columns: 1fr;
+}
+
+/* ---------------- Client API (façon Postman) ---------------- */
+.http-ws .dbws-head-actions {
+  gap: 6px;
+}
+.http-env-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.http-env-select select {
+  min-width: 150px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+.http-side {
+  width: 270px;
+}
+.http-tree {
+  gap: 1px;
+}
+.http-node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.http-node:hover {
+  background: var(--panel);
+  color: var(--text);
+}
+.http-node.on {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.http-col + .http-col {
+  margin-top: 2px;
+}
+.http-col-head {
+  color: var(--text);
+  font-weight: 600;
+}
+.http-caret {
+  width: 10px;
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 10px;
+}
+.http-node-ico {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.http-node-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.http-node-more {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 18px;
+  visibility: hidden;
+}
+.http-node:hover .http-node-more {
+  visibility: visible;
+}
+.http-node-more:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+.http-add {
+  appearance: none;
+  background: transparent;
+  width: 100%;
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: left;
+}
+.http-rename {
+  flex: 1;
+  min-width: 0;
+  padding: 1px 5px;
+  font-size: 12.5px;
+}
+.http-svc {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: 9px;
+  color: var(--green);
+  background: var(--green-bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.http-empty-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+
+/* Pastille de méthode */
+.http-method {
+  flex-shrink: 0;
+  width: 34px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: right;
+}
+.m-get {
+  color: var(--green);
+}
+.m-post {
+  color: #e3b341;
+}
+.m-put {
+  color: var(--accent-2);
+}
+.m-patch {
+  color: #bc8cff;
+}
+.m-delete {
+  color: var(--red);
+}
+.m-head,
+.m-options {
+  color: var(--text-dim);
+}
+.dbws-tab .http-method {
+  width: auto;
+}
+.http-draft-name {
+  font-style: italic;
+}
+.http-tab-add {
+  align-self: center;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 14px;
+}
+.http-tab-add:hover {
+  background: var(--panel);
+  color: var(--text);
+}
+
+/* Éditeur de requête */
+.http-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.http-urlbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.http-method-select {
+  flex: 0 0 auto;
+  width: 105px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.http-method-select option {
+  color: var(--text);
+}
+.http-url {
+  flex: 1;
+}
+.http-send {
+  min-width: 86px;
+}
+.http-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.http-req-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex-shrink: 0;
+}
+.http-split-bar {
+  height: 6px;
+  flex-shrink: 0;
+  cursor: row-resize;
+  border-top: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.http-split-bar:hover {
+  background: color-mix(in srgb, var(--accent) 30%, var(--bg-2));
+}
+.http-resp-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.http-subtabs {
+  padding: 8px 16px 0;
+}
+.http-count {
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--border);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.http-sub-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 16px 14px;
+}
+.http-hint {
+  font-size: 12px;
+  margin: 4px 0 10px;
+  line-height: 1.5;
+}
+
+/* Champ avec {{variables}} colorées : couche colorée sous un texte transparent */
+.http-var-input {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+}
+.http-var-input input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+}
+.http-var-under {
+  position: absolute;
+  inset: 0;
+  border: 1px solid transparent;
+  overflow: hidden;
+  white-space: pre;
+  pointer-events: none;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--text);
+  line-height: normal;
+  display: flex;
+  align-items: center;
+}
+.http-var-text {
+  color: transparent !important;
+  caret-color: var(--text);
+  background: transparent !important;
+  position: relative;
+}
+.http-var-input:has(.http-var-under) {
+  background: var(--bg-2);
+  border-radius: var(--radius-sm);
+}
+.http-var {
+  border-radius: 3px;
+}
+.http-var.ok {
+  color: var(--green);
+  background: rgba(63, 185, 80, 0.12);
+}
+.http-var.ko {
+  color: var(--red);
+  background: rgba(248, 81, 73, 0.14);
+}
+
+/* Tableau clé / valeur */
+.http-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.http-kv-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.http-kv-row > input:not([type="checkbox"]) {
+  flex: 1;
+  min-width: 0;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+}
+.http-kv-row.ghost {
+  opacity: 0.6;
+}
+.http-kv-row.ghost:focus-within {
+  opacity: 1;
+}
+.http-kv-row.off .http-var-input,
+.http-kv-row.off > input:not([type="checkbox"]) {
+  opacity: 0.45;
+}
+.http-kv-type {
+  flex: 0 0 90px;
+  font-size: 12px;
+}
+.http-kv-file {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.http-kv-del {
+  flex-shrink: 0;
+}
+.http-arrow {
+  color: var(--muted);
+}
+
+/* Body / Auth / formulaires */
+.http-body-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+}
+.http-body-modes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 12.5px;
+}
+.http-radio {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--text-dim);
+}
+.http-radio input {
+  flex: none;
+  accent-color: var(--accent);
+  margin: 0;
+}
+.http-body-fmt {
+  margin-left: auto;
+}
+.http-raw {
+  flex: 1;
+  min-height: 120px;
+  width: 100%;
+  resize: none;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 10px;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+.http-raw:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.http-auth {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 640px;
+}
+.http-form-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.http-form-row > span {
+  flex: 0 0 110px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+.http-form-row > select,
+.http-form-row > input {
+  max-width: 420px;
+}
+
+/* Réponse */
+.http-resp {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.http-resp-empty {
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-direction: row;
+}
+.http-resp-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-soft);
+  flex-wrap: wrap;
+}
+.http-status {
+  font-weight: 700;
+  font-size: 12.5px;
+  padding: 2px 9px;
+  border-radius: 10px;
+}
+.http-status.s2 {
+  color: var(--green);
+  background: var(--green-bg);
+}
+.http-status.s3 {
+  color: var(--accent-2);
+  background: rgba(79, 140, 255, 0.14);
+}
+.http-status.s4 {
+  color: var(--yellow);
+  background: var(--yellow-bg);
+}
+.http-status.s5,
+.http-status.s1 {
+  color: var(--red);
+  background: var(--red-bg);
+}
+.http-resp-meta {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.http-resp-tabs {
+  display: flex;
+  gap: 4px;
+  margin-left: 8px;
+}
+.http-resp-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+.http-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 10px 16px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  user-select: text;
+}
+.http-resp-headers {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 16px;
+}
+.http-resp-headers table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  width: 100%;
+}
+.http-resp-headers th,
+.http-resp-headers td {
+  text-align: left;
+  vertical-align: top;
+  padding: 4px 10px 4px 0;
+  border-bottom: 1px solid var(--border-soft);
+  font-family: "Cascadia Code", Consolas, monospace;
+  word-break: break-all;
+  user-select: text;
+}
+.http-resp-headers th {
+  color: var(--accent-2);
+  font-weight: 500;
+  white-space: nowrap;
+  width: 1%;
+}
+.http-resp-error {
+  margin: 14px 16px;
+}
+.http-notice {
+  margin: 8px 16px 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  word-break: break-word;
+}
+.http-notice.ok {
+  color: var(--green);
+  background: var(--green-bg);
+}
+.http-notice.warn {
+  color: var(--yellow);
+  background: var(--yellow-bg);
+}
+.http-flash {
+  margin: 8px 16px 0;
+}
+
+/* Onglets de configuration (collection / environnements) */
+.http-config {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.http-config-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 900px;
+}
+.http-config-section h4 {
+  margin: 0;
+  font-size: 13.5px;
+}
+.http-envs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.http-envs-list {
+  width: 220px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border-soft);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+.http-envs-list .btn {
+  margin-top: 6px;
+}
+.http-env-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--muted);
+  flex-shrink: 0;
+}
+.http-env-dot.on {
+  background: var(--green);
+  border-color: var(--green);
+}
+.http-env-actions {
+  display: flex;
+  gap: 8px;
+}
+.http-danger {
+  color: var(--red);
+}
+.http-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin: auto;
+}
+.http-welcome-actions {
+  display: flex;
+  gap: 8px;
+}
+.http-curl-modal {
+  width: min(760px, 92vw);
+}
+.http-curl-text {
+  min-height: 200px;
+  margin: 12px 0;
+}
+.http-menu {
+  z-index: 200;
+}
+/* Champs plus compacts dans le client API (couche colorée alignée dessus). */
+.http-ws input:not([type="checkbox"]):not([type="radio"]),
+.http-ws select {
+  padding: 6px 9px;
+  font-size: 12.5px;
+}
+.http-ws .http-var-under {
+  padding: 6px 9px;
+}
+.http-ws .http-urlbar input:not([type="checkbox"]):not([type="radio"]),
+.http-ws .http-urlbar select,
+.http-ws .http-urlbar .http-var-under {
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+/* Client API : body coloré (couche colorée sous une zone de texte transparente) */
+.http-code {
+  position: relative;
+  flex: 1;
+  min-height: 120px;
+  display: flex;
+}
+.http-code .http-raw {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  /* Barre toujours réservée des deux côtés : mêmes retours à la ligne. */
+  overflow-x: hidden;
+  overflow-y: scroll;
+}
+.http-code-under {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.http-code-text {
+  position: relative;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text);
+}
+.http-code-text::selection {
+  background: rgba(79, 140, 255, 0.35);
+}
+.http-tok-key {
+  color: #9cdcfe;
+}
+.http-tok-str {
+  color: #ce9178;
+}
+.http-tok-num {
+  color: #b5cea8;
+}
+.http-tok-lit {
+  color: #569cd6;
+}
+.http-tok-punct {
+  color: var(--text-dim);
+}
+
+/* Bulle : valeur d'une variable au survol */
+.http-vartip {
+  /* Largeur indépendante de la position : sinon mesurée trop étroite près du bord. */
+  width: max-content;
+  position: fixed;
+  z-index: 500;
+  max-width: min(520px, 80vw);
+  padding: 7px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  pointer-events: none;
+}
+.http-vartip-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 3px;
+}
+.http-vartip-val {
+  max-height: 160px;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--green);
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+.http-vartip-ko {
+  color: var(--red);
+}
+
+/* Arbre : glisser-déposer */
+.http-node.dragging {
+  opacity: 0.4;
+}
+.http-node.drop-in {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.http-node.drop-before,
+.http-col.drop-before {
+  box-shadow: 0 -2px 0 var(--accent);
+}
+.http-node.drop-after,
+.http-col.drop-after {
+  box-shadow: 0 2px 0 var(--accent);
+}
+.http-drag-ghost {
+  /* Décalé du pointeur : le trait d'insertion reste visible. */
+  margin: 22px 0 0 24px;
+  width: max-content;
+  max-width: 260px;
+  padding: 5px 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--panel-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: grabbing;
+}
+
+/* Arbre : sélection multiple (Ctrl+clic) */
+.http-node.sel {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--text);
+}
+.http-selbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 8px 7px 12px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+}
+.http-selbar > span {
+  flex: 1;
+  white-space: nowrap;
+}
+.http-selbar .btn {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+/* Réponse : même ponctuation discrète que dans le body */
+.http-body .hljs-punctuation {
+  color: var(--text-dim);
+}
+
+/* Bulle d'une variable inconnue : création sur place */
+.http-vartip.live {
+  pointer-events: auto;
+}
+.http-vartip-foot {
+  margin-top: 4px;
+  font-size: 11px;
+}
+.http-vartip-new {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 7px;
+}
+.http-vartip-new input {
+  min-width: 260px;
+  padding: 5px 8px;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+}
+.http-vartip-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+/* Variable atteinte par Ctrl+clic */
+.http-kv-row.flash {
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Réponse JSON repliable : flèche en marge, à hauteur de l'accolade ouvrante */
+.http-json {
+  padding-left: 4px;
+}
+.http-json-in {
+  position: relative;
+  padding-left: 18px;
+}
+.jt {
+  position: absolute;
+  left: 0;
+  width: 18px;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-dim);
+}
+.jt::before {
+  content: "▾";
+}
+.jt:hover {
+  color: var(--text);
+}
+.jn.off > .jt::before {
+  content: "▸";
+}
+.jn.off > .jc,
+.js {
+  display: none;
+}
+.jn.off > .js {
+  display: inline;
+  margin: 0 4px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.jn.off > .js:hover {
+  color: var(--text);
+}
+.js::before {
+  content: attr(data-s);
+}
+
+/* Raccourcis : méthode devant le nom d'une requête */
+.kb-label .http-method {
+  display: inline-block;
+  margin-right: 8px;
 }

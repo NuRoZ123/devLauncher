@@ -14,7 +14,18 @@ export interface SqlSchemaTable {
   columns: string[];
 }
 
-export type CompletionKind = "keyword" | "table" | "column" | "alias" | "function" | "star";
+export type CompletionKind =
+  | "keyword"
+  | "table"
+  | "column"
+  | "alias"
+  | "function"
+  | "star"
+  // Variables du client API (src/http/model.ts), affichées par la même liste.
+  | "var-request"
+  | "var-collection"
+  | "var-env"
+  | "var-auto";
 
 export interface CompletionItem {
   label: string;

@@ -8,9 +8,10 @@ import {
   type Bindable,
 } from "../keybindings";
 import type { Project, ProjectKind } from "../types";
+import { MethodBadge } from "./http/HttpFields";
 import { Segmented, SettingsIcon } from "./SettingsUI";
 
-type Scope = "general" | "sequences" | "projects" | "reserved";
+type Scope = "general" | "sequences" | "projects" | "requests" | "reserved";
 
 const KIND_ICON: Record<ProjectKind, string> = {
   service: "server",
@@ -32,6 +33,8 @@ interface Props {
   /** id d'action → combinaison. */
   value: Record<string, string>;
   onChange: (next: Record<string, string>) => void;
+  /** Requêtes du client API connues : sinon leurs raccourcis ne sont pas dits obsolètes. */
+  requestsLoaded?: boolean;
 }
 
 function Keys({ combo }: { combo: string }) {
@@ -48,7 +51,7 @@ function Keys({ combo }: { combo: string }) {
 
 // Onglet Réglages → Raccourcis : tableau de toutes les fonctionnalités, façon
 // réglages de jeu vidéo. Clic sur la case de touche → appuyer sur la combinaison.
-export function KeybindingsSettings({ bindables, projects = [], value, onChange }: Props) {
+export function KeybindingsSettings({ bindables, projects = [], value, onChange, requestsLoaded = true }: Props) {
   const [query, setQuery] = useState("");
   const [capture, setCapture] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ id: string; text: string; error?: boolean } | null>(null);
@@ -103,7 +106,9 @@ export function KeybindingsSettings({ bindables, projects = [], value, onChange 
   }, [capture, value, onChange]);
 
   // Raccourcis orphelins (projet ou action supprimés) : signalés pour nettoyage.
-  const orphans = Object.keys(value).filter((id) => !bindables.some((b) => b.id === id));
+  const orphans = Object.keys(value).filter(
+    (id) => !bindables.some((b) => b.id === id) && (requestsLoaded || !id.startsWith("http|")),
+  );
   const assigned = Object.keys(value).length - orphans.length;
 
   const q = query.trim().toLowerCase();
@@ -123,6 +128,14 @@ export function KeybindingsSettings({ bindables, projects = [], value, onChange 
     return [...map.entries()].map(([key, g]) => ({ key, ...g }));
   }, [bindables]);
 
+  // Requêtes du client API, par collection.
+  const requests = bindables.filter((b) => b.group.startsWith("h|"));
+  const requestGroups = (items: Bindable[]) =>
+    [...new Set(items.map((b) => b.group))].map((g) => {
+      const list = items.filter((b) => b.group === g);
+      return { key: g, name: list[0].groupLabel, items: list };
+    });
+
   const countOf = (items: Bindable[]) => items.filter((b) => value[b.id]).length;
   const [selProject, setSelProject] = useState<string | null>(null);
   const currentProject = projectGroups.find((g) => g.key === selProject) ?? projectGroups[0];
@@ -132,7 +145,10 @@ export function KeybindingsSettings({ bindables, projects = [], value, onChange 
     const isCap = capture === b.id;
     return (
       <div className={"kb-row" + (isCap ? " on" : "")} key={b.id}>
-        <span className="kb-label">{label}</span>
+        <span className="kb-label">
+          {b.method && <MethodBadge method={b.method} />}
+          {label}
+        </span>
         <button
           className={"kb-bind" + (isCap ? " capturing" : "") + (combo ? "" : " empty")}
           onClick={() => {
@@ -163,10 +179,10 @@ export function KeybindingsSettings({ bindables, projects = [], value, onChange 
   }
 
   /** Carte de raccourcis avec intitulé facultatif. */
-  function block(title: string | null, items: Bindable[], empty?: string) {
+  function block(title: string | null, items: Bindable[], empty?: string, key?: string) {
     if (items.length === 0 && !empty) return null;
     return (
-      <div className="kb-block" key={title ?? "block"}>
+      <div className="kb-block" key={key ?? title ?? "block"}>
         {title && <div className="kb-block-title">{title}</div>}
         <div className="kb-card">
           {items.length === 0 ? <div className="kb-empty">{empty}</div> : items.map((b) => row(b))}
@@ -199,6 +215,7 @@ export function KeybindingsSettings({ bindables, projects = [], value, onChange 
       value: "projects",
       label: `Projets${countOf(projectGroups.flatMap((g) => g.items)) ? ` · ${countOf(projectGroups.flatMap((g) => g.items))}` : ""}`,
     },
+    { value: "requests", label: `Requêtes API${countOf(requests) ? ` · ${countOf(requests)}` : ""}` },
     { value: "reserved", label: "Intégrés" },
   ];
 
@@ -209,12 +226,14 @@ export function KeybindingsSettings({ bindables, projects = [], value, onChange 
     const ps = projectGroups
       .map((pg) => ({ ...pg, items: pg.items.filter(matches) }))
       .filter((pg) => pg.items.length > 0);
-    if (g.length + sq.length + ps.length === 0) return <div className="kb-empty">Aucune action ne correspond.</div>;
+    const rq = requestGroups(requests.filter(matches));
+    if (g.length + sq.length + ps.length + rq.length === 0) return <div className="kb-empty">Aucune action ne correspond.</div>;
     return (
       <>
         {block("Général", g)}
         {block("Séquences générales", sq)}
         {ps.map((pg) => block(`Projet · ${pg.name}`, pg.items))}
+        {rq.map((c) => block(`Requêtes API · ${c.name}`, c.items, undefined, c.key))}
       </>
     );
   }
@@ -301,6 +320,15 @@ export function KeybindingsSettings({ bindables, projects = [], value, onChange 
                 <div className="kb-pdetail">{currentProject && projectBlocks(currentProject.items)}</div>
               </div>
             ))}
+
+          {scope === "requests" && (
+            <>
+              <p className="kb-intro">Le raccourci ouvre la requête dans le client API et l'envoie aussitôt.</p>
+              {requests.length
+                ? requestGroups(requests).map((c) => block(c.name, c.items, undefined, c.key))
+                : block(null, [], "Aucune requête enregistrée. Créez-en dans le client API (bouton « ⇄ API » en haut).")}
+            </>
+          )}
 
           {scope === "reserved" && (
             <>

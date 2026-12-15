@@ -39,7 +39,10 @@ export interface Project {
   has_startup: boolean;
   has_package_json: boolean;
   has_env: boolean;
+  /** Port effectif : celui réglé à la main, sinon celui détecté. */
   port: number | null;
+  /** Port trouvé par le scan (posé par l'interface, voir serviceUrl.withPort). */
+  detected_port?: number | null;
   /** Noms des scripts du package.json (ex. ["start", "build", "test"]). */
   scripts: string[];
   /**
@@ -605,12 +608,14 @@ export interface Config {
   console_json?: boolean;
   /** Branches protégées (motifs, « * » accepté) : commit / push direct à confirmer. Absent = défaut. */
   protected_branches?: string[];
-  /** URL ouverte au clic sur le port d'un service / front : id de projet → schéma + chemin. */
+  /** URL ouverte au clic sur le port d'un service / front : id de projet → port + schéma + chemin. */
   service_urls?: Record<string, ServiceUrl>;
 }
 
-/** Réglage d'URL locale d'un service : https (sinon http) et suite de l'URL ("/api"). */
+/** Réglage d'URL locale d'un service : port, https (sinon http) et suite de l'URL ("/api"). */
 export interface ServiceUrl {
+  /** Port réglé à la main (absent = port détecté). */
+  port?: number;
   https?: boolean;
   path?: string;
 }

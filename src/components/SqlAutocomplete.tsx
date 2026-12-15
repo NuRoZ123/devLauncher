@@ -80,6 +80,10 @@ const KIND_GLYPH: Record<CompletionItem["kind"], string> = {
   alias: "@",
   function: "ƒ",
   star: "*",
+  "var-request": "R",
+  "var-collection": "C",
+  "var-env": "E",
+  "var-auto": "⚙",
 };
 
 const KIND_TITLE: Record<CompletionItem["kind"], string> = {
@@ -89,15 +93,23 @@ const KIND_TITLE: Record<CompletionItem["kind"], string> = {
   alias: "Alias / table de la requête",
   function: "Fonction",
   star: "Toutes les colonnes",
+  "var-request": "Variable de la requête",
+  "var-collection": "Variable de la collection",
+  "var-env": "Variable de l'environnement actif",
+  "var-auto": "Variable automatique",
 };
+
+/** Caractères qui ouvrent ou mettent à jour la liste en SQL. */
+const WORD_CHAR = /[\w$À-￿.]/;
 
 /**
  * Autocomplétion d'un champ texte : la liste suit le curseur, ↑/↓ pour choisir,
  * Tab/Entrée pour accepter, Échap pour fermer, Ctrl+Espace pour l'ouvrir.
  * Le champ reste contrôlé par son parent : l'insertion passe par
  * `execCommand("insertText")` (annulable par Ctrl+Z) et déclenche son onChange.
+ * `trigger` : caractères qui ouvrent la liste pendant la saisie.
  */
-export function useAutocomplete(ref: RefObject<Field | null>, provider: CompletionProvider) {
+export function useAutocomplete(ref: RefObject<Field | null>, provider: CompletionProvider, trigger = WORD_CHAR) {
   const [open, setOpen] = useState<OpenState | null>(null);
   const openRef = useRef<OpenState | null>(null);
   openRef.current = open;
@@ -154,7 +166,7 @@ export function useAutocomplete(ref: RefObject<Field | null>, provider: Completi
     const type = ne.inputType ?? "";
     if (type === "insertText" && ne.data) {
       const ch = ne.data.slice(-1);
-      if (/[\w$À-￿.]/.test(ch)) show("typed");
+      if (trigger.test(ch)) show("typed");
       else if (ch === " ") show("space");
       else close();
     } else if (type.startsWith("delete") && openRef.current) show("typed");
@@ -193,7 +205,10 @@ export function useAutocomplete(ref: RefObject<Field | null>, provider: Completi
     if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.shiftKey)) {
       const item = st.items[st.index];
       // Entrée sur un mot déjà complet : retour à la ligne normal.
-      if (e.key === "Enter" && item.label.toLowerCase() === st.prefix.toLowerCase()) {
+      const done = item.kind.startsWith("var-")
+        ? ref.current?.value.slice(st.from, st.to) === item.insert
+        : item.label.toLowerCase() === st.prefix.toLowerCase();
+      if (e.key === "Enter" && done) {
         close();
         return false;
       }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, pickFolder } from "../api";
 import { samePath } from "../paths";
-import { hasServiceUrl, isDefaultServiceUrl, serviceUrlFor } from "../serviceUrl";
+import { canHavePort, detectedPort, isDefaultServiceUrl, parsePort, serviceUrlFor } from "../serviceUrl";
 import type { Project, ProjectKind, ProjectSource, ServiceUrl } from "../types";
 import { EditField, IconButton, Segmented, SettingsIcon, Switch } from "./SettingsUI";
 
@@ -414,12 +414,26 @@ export function ProjectSources({
   );
 
   function urlSection(project?: Project) {
-    if (!onUrlChange || !project || !hasServiceUrl(project)) return null;
+    if (!onUrlChange || !project || !canHavePort(project)) return null;
     const v = urls[project.id] ?? {};
-    const url = serviceUrlFor(project, v) ?? "";
+    const detected = detectedPort(project);
+    const url = serviceUrlFor(project, v);
     return (
       <div className="pdetail-section">
-        <div className="pdetail-section-title">URL locale</div>
+        <div className="pdetail-section-title">Port et URL locale</div>
+        <EditField label={detected != null ? `Port (détecté : ${detected})` : "Port (non détecté)"}>
+          <input
+            value={v.port ?? ""}
+            placeholder={detected != null ? String(detected) : "ex. 3000"}
+            inputMode="numeric"
+            spellCheck={false}
+            onChange={(e) => {
+              const s = e.target.value.replace(/\D/g, "");
+              const port = parsePort(s);
+              if (!s || port != null) onUrlChange(project.id, { ...v, port }, true);
+            }}
+          />
+        </EditField>
         <EditField label="Protocole">
           <Segmented
             value={v.https ? "https" : "http"}
@@ -430,7 +444,7 @@ export function ProjectSources({
             onChange={(s) => onUrlChange(project.id, { ...v, https: s === "https" })}
           />
         </EditField>
-        <EditField label={`Chemin après localhost:${project.port}`}>
+        <EditField label={`Chemin après localhost:${v.port ?? detected ?? "…"}`}>
           <input
             value={v.path ?? ""}
             placeholder="/"
@@ -439,15 +453,15 @@ export function ProjectSources({
           />
         </EditField>
         <div className="pdetail-url">
-          <span className="plist-mono" title={url}>
-            {url}
+          <span className="plist-mono" title={url ?? undefined}>
+            {url ?? "Aucun port"}
           </span>
           {!isDefaultServiceUrl(v) && (
             <button className="btn btn-ghost btn-sm" onClick={() => onUrlChange(project.id, {})}>
               Réinitialiser
             </button>
           )}
-          <IconButton icon="external" title="Ouvrir dans le navigateur" onClick={() => void api.openUrl(url)} />
+          {url && <IconButton icon="external" title="Ouvrir dans le navigateur" onClick={() => void api.openUrl(url)} />}
         </div>
       </div>
     );

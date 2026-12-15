@@ -3,6 +3,7 @@
 // Raccourcis. Stockés dans la config : id d'action → combinaison ("Ctrl+Shift+S").
 import { actionAllowed } from "./constants";
 import { hasServiceUrl } from "./serviceUrl";
+import type { RequestRef } from "./http/model";
 import type { ActionDef, Project, Sequence } from "./types";
 
 export type AppCmd =
@@ -14,6 +15,7 @@ export type AppCmd =
   | "jobs"
   | "settings"
   | "stats"
+  | "http"
   | "dashboard"
   | "projectsPanel"
   | "consoleNew"
@@ -37,6 +39,7 @@ export type ProjCmd =
 export type BindTarget =
   | { t: "app"; cmd: AppCmd }
   | { t: "gseq"; seqId: string }
+  | { t: "http"; reqId: string }
   | { t: "proj"; pid: string; cmd: ProjCmd }
   | { t: "projAction"; pid: string; actionId: string }
   | { t: "projSeq"; pid: string; seqId: string };
@@ -49,6 +52,8 @@ export interface Bindable {
   group: string;
   groupLabel: string;
   target: BindTarget;
+  /** Requête du client API : méthode affichée en pastille. */
+  method?: string;
 }
 
 const APP_CMDS: { cmd: AppCmd; label: string }[] = [
@@ -60,6 +65,7 @@ const APP_CMDS: { cmd: AppCmd; label: string }[] = [
   { cmd: "jobs", label: "≡ Afficher / masquer les tâches" },
   { cmd: "settings", label: "⚙ Ouvrir / fermer les réglages" },
   { cmd: "stats", label: "🏆 Ouvrir / fermer les stats" },
+  { cmd: "http", label: "⇄ Ouvrir / réduire le client API" },
   { cmd: "dashboard", label: "⌂ Revenir au tableau de bord" },
   { cmd: "projectsPanel", label: "◧ Afficher / masquer la liste des projets" },
   { cmd: "consoleNew", label: "＋ Nouvelle console (projet affiché)" },
@@ -74,6 +80,7 @@ export function buildBindables(
   actions: ActionDef[],
   sequences: Sequence[],
   dbConnected: (pid: string) => boolean,
+  requests: RequestRef[] = [],
 ): Bindable[] {
   const out: Bindable[] = APP_CMDS.map(({ cmd, label }) => ({
     id: `app|${cmd}`,
@@ -90,6 +97,17 @@ export function buildBindables(
       group: "gseq",
       groupLabel: "Séquences générales",
       target: { t: "gseq", seqId: s.id },
+    });
+  }
+
+  for (const r of requests) {
+    out.push({
+      id: `http|${r.id}`,
+      label: r.label,
+      group: `h|${r.colId}`,
+      groupLabel: r.colName,
+      target: { t: "http", reqId: r.id },
+      method: r.method,
     });
   }
 
@@ -171,9 +189,10 @@ export const RESERVED: { combo: string; label: string }[] = [
   { combo: "Ctrl+V", label: "Coller" },
   { combo: "Ctrl+A", label: "Tout sélectionner" },
   { combo: "Ctrl+Z", label: "Annuler (champs de saisie)" },
-  { combo: "Ctrl+S", label: "Enregistrer les modifications (table BDD, éditeur SQL)" },
-  { combo: "Ctrl+Entrée", label: "Exécuter la requête SQL / committer" },
+  { combo: "Ctrl+S", label: "Enregistrer les modifications (table BDD, éditeur SQL, requête API)" },
+  { combo: "Ctrl+Entrée", label: "Exécuter la requête SQL / envoyer la requête API / committer" },
   { combo: "Ctrl+Alt+Entrée", label: "Committer et pousser" },
+  { combo: "Suppr", label: "Supprimer la sélection (arbre du client API)" },
   { combo: "Tab", label: "Vue fiche (table BDD) / indentation" },
   { combo: "Entrée", label: "Valider une saisie" },
   { combo: "Alt+↑", label: "Différence précédente (diff / fusion)" },

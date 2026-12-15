@@ -91,9 +91,13 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { parseEnv } from "./env";
-import { hasServiceUrl, isDefaultServiceUrl, serviceUrlFor } from "./serviceUrl";
+import { hasServiceUrl, isDefaultServiceUrl, serviceUrlFor, withPort } from "./serviceUrl";
 import { basename, dirname, samePath } from "./paths";
 import { StatsToasts, StatsView, TrophyButton } from "./components/StatsView";
+import { HttpWorkspace } from "./components/http/HttpWorkspace";
+import { httpApi } from "./http/api";
+import { listRequests, normalizeStore, type RequestRef } from "./http/model";
+import type { HttpStore } from "./http/types";
 import { setNotify, track as trackStats, useStats } from "./stats";
 import { getHScrollSettings, setHScrollSettings, HSCROLL_STEP_MAX, HSCROLL_STEP_MIN } from "./wheel";
 import type {
@@ -124,6 +128,7 @@ type StepToken = { cancelled: boolean; runId: string };
 type StepPlan = { action: ActionDef; branch?: string; logTo?: string };
 
 /** Sous-onglet d'une table : ses lignes, sa structure, ou ses relations. */
+const EMPTY_SERVICE_URLS: Record<string, ServiceUrl> = {};
 const EMPTY_DB_GRAPH: DbGraphState = {
   tables: [],
   relations: [],
@@ -364,6 +369,8 @@ export default function App() {
   // elles servent dès la résolution des commandes des projets, juste dessous).
   const startCmd = config?.start_command ?? "";
   const cmdOverrides = config?.command_overrides ?? NO_OVERRIDES;
+  // Port / URL locale réglés par projet (le port saisi prime sur le port détecté).
+  const serviceUrls = config?.service_urls ?? EMPTY_SERVICE_URLS;
 
   // Projets tels que renvoyés par le dernier scan.
   const [scanned, setScanned] = useState<Project[]>([]);
@@ -372,8 +379,8 @@ export default function App() {
   // commande par défaut). Sans ça, une commande modifiée n'était appliquée qu'au
   // scan suivant : le clic sur « Démarrer » relançait l'ancienne commande.
   const projects = useMemo(
-    () => scanned.map((p) => withCommands(p, startCmd, cmdOverrides)),
-    [scanned, startCmd, cmdOverrides],
+    () => scanned.map((p) => withPort(withCommands(p, startCmd, cmdOverrides), serviceUrls)),
+    [scanned, startCmd, cmdOverrides, serviceUrls],
   );
   // Projets « à plat » : projets top-level + sous-projets des fullstack. Sert à
   // tout le suivi indexé par id (démarrage, ports, actions, consoles, séquences),
@@ -633,6 +640,32 @@ export default function App() {
   // Réduit (masqué) mais toujours monté : rend le tableau de bord et sa console
   // accessibles sans perdre les onglets ni les saisies en cours de la BDD.
   const [dbWsHidden, setDbWsHidden] = useState(false);
+  // ----- Client API (façon Postman) : monté une fois ouvert, réductible comme la BDD -----
+  const [httpOpen, setHttpOpen] = useState(false);
+  const [httpHidden, setHttpHidden] = useState(false);
+  const [httpDirty, setHttpDirty] = useState(0);
+  /** Requête à envoyer, demandée par un raccourci clavier. */
+  const [httpRun, setHttpRun] = useState<{ reqId: string; n: number } | null>(null);
+  const clearHttpRun = useCallback(() => setHttpRun(null), []);
+  /** Requêtes enregistrées (raccourcis) ; null tant que http.json n'est pas lu. */
+  const [httpReqs, setHttpReqs] = useState<RequestRef[] | null>(null);
+  const onHttpStore = useCallback((s: HttpStore) => {
+    const next = listRequests(s);
+    // Même liste (ex. body modifié) : pas de nouveau rendu de l'application.
+    setHttpReqs((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+  }, []);
+  useEffect(() => {
+    httpApi
+      .loadStore()
+      .then((raw) => onHttpStore(normalizeStore(raw)))
+      .catch(() => {}); // illisible : signalé à l'ouverture du client API
+  }, [onHttpStore]);
+  /** Ouvre (ou ré-affiche) le client API. */
+  const openHttp = useCallback(() => {
+    setHttpOpen(true);
+    setHttpHidden(false);
+    setDbWsHidden(true);
+  }, []);
   /** Colonnes déjà lues, par « projet:table » (listes déroulantes de structure). */
   const colCacheRef = useRef<Map<string, string[]>>(new Map());
   /** Graphe des clés étrangères par base. */
@@ -696,7 +729,8 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       // BDD ouverte et visible : Échap la réduit (conserve onglets + saisies).
-      if (dbWs && !dbWsHidden) setDbWsHidden(true);
+      if (httpOpen && !httpHidden) setHttpHidden(true);
+      else if (dbWs && !dbWsHidden) setDbWsHidden(true);
       else if (jobsOpen) setJobsOpen(false);
       else if (view !== "dashboard") setView("dashboard");
       else if (gitChangesPath) setGitChangesPath(null);
@@ -704,7 +738,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dbWs, dbWsHidden, jobsOpen, view, detailPath, gitChangesPath, closeDetail]);
+  }, [httpOpen, httpHidden, dbWs, dbWsHidden, jobsOpen, view, detailPath, gitChangesPath, closeDetail]);
 
   // Repli copier/couper : dans la WebView, Ctrl/Cmd+C ne recopie pas toujours le
   // contenu d'un champ. On force l'action via execCommand (idempotent : si la
@@ -2032,6 +2066,7 @@ export default function App() {
       if (!conn) return;
       // Espace déjà ouvert pour ce projet : on l'active simplement au lieu de
       // tout reconstruire — les onglets et saisies en cours sont préservés.
+      setHttpHidden(true);
       if (dbWsMapRef.current[p.id]) {
         setActiveDbId(p.id);
         setDbWsHidden(false);
@@ -2510,6 +2545,7 @@ export default function App() {
   const focusDbWorkspace = useCallback((pid: string) => {
     setActiveDbId(pid);
     setDbWsHidden(false);
+    setHttpHidden(true);
   }, []);
 
   /** Ferme entièrement une base (onglets + état) ; active une autre s'il reste. */
@@ -3274,6 +3310,10 @@ export default function App() {
   }, [kbFlash]);
 
   const runBinding = (target: BindTarget) => {
+    if (target.t === "http") {
+      openHttp();
+      return setHttpRun({ reqId: target.reqId, n: Date.now() });
+    }
     if (target.t === "app") {
       switch (target.cmd) {
         case "startAll":
@@ -3292,6 +3332,8 @@ export default function App() {
           return setView((v) => (v === "settings" ? "dashboard" : "settings"));
         case "stats":
           return setView((v) => (v === "stats" ? "dashboard" : "stats"));
+        case "http":
+          return httpOpen && !httpHidden ? setHttpHidden(true) : openHttp();
         case "projectsPanel":
           setGitChangesPath(null);
           setDetailPath(null);
@@ -3377,8 +3419,8 @@ export default function App() {
 
   const bindables = useMemo(
     () =>
-      buildBindables(allProjects, allActions, sequences, (pid) => !!config?.db_connections?.[pid]),
-    [allProjects, allActions, sequences, config?.db_connections],
+      buildBindables(allProjects, allActions, sequences, (pid) => !!config?.db_connections?.[pid], httpReqs ?? []),
+    [allProjects, allActions, sequences, config?.db_connections, httpReqs],
   );
   // Combinaison → action, recalculé à chaque rendu ; le listener lit la version courante.
   const kbRef = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -3851,6 +3893,13 @@ export default function App() {
             ↻ Scanner
           </button>
           <button
+            className={"btn btn-ghost" + (httpOpen && !httpHidden ? " active" : "")}
+            onClick={() => (httpOpen && !httpHidden ? setHttpHidden(true) : openHttp())}
+            title="Client API : requêtes HTTP enregistrées, collections, environnements"
+          >
+            ⇄ API
+          </button>
+          <button
             className={"btn btn-ghost" + (jobsOpen ? " active" : "")}
             onClick={() => setJobsOpen((o) => !o)}
             title="File des actions / séquences en cours"
@@ -3870,6 +3919,7 @@ export default function App() {
         <SettingsView
           config={config}
           projects={allProjects}
+          httpReqs={httpReqs}
           onPersist={persist}
           onClose={() => setView("dashboard")}
           onOpenProject={(p) => {
@@ -4353,10 +4403,56 @@ export default function App() {
       {/* Barre des bases ouvertes (bas-droite) : bascule + fermeture. Masquée sur
           la page git (modifications, résolution de conflits) : inutile là, et
           elle recouvrait les boutons du bas (Appliquer, Accepter…). */}
-      {Object.keys(dbWsMap).length > 0 &&
-        !gitChangesProject &&
-        (dbWsHidden || Object.keys(dbWsMap).length > 1) && (
+      {httpOpen && (
+        <HttpWorkspace
+          hidden={httpHidden}
+          projects={allProjects}
+          serviceUrls={serviceUrls}
+          runRequest={httpRun}
+          onRunHandled={clearHttpRun}
+          onStore={onHttpStore}
+          onMinimize={() => setHttpHidden(true)}
+          onClose={() => {
+            setHttpOpen(false);
+            setHttpDirty(0);
+          }}
+          onDirty={setHttpDirty}
+        />
+      )}
+
+      {!gitChangesProject &&
+        ((Object.keys(dbWsMap).length > 0 && (dbWsHidden || Object.keys(dbWsMap).length > 1)) ||
+          (httpOpen && httpHidden)) && (
           <div className="dbws-taskbar">
+            {httpOpen && httpHidden && (
+              <div className="dbws-pill">
+                <button
+                  className="dbws-pill-main"
+                  onClick={() => openHttp()}
+                  title="Afficher le client API (onglets et saisies conservés)"
+                >
+                  <span className="dbws-restore-ico">⇄</span>
+                  <span className="dbws-restore-label">API</span>
+                  {httpDirty > 0 && (
+                    <span className="dbws-restore-badge" title={`${httpDirty} onglet(s) non enregistré(s)`}>
+                      {httpDirty}
+                    </span>
+                  )}
+                </button>
+                <button
+                  className="dbws-pill-close"
+                  onClick={() => {
+                    if (httpDirty && !confirm(`${httpDirty} onglet(s) non enregistré(s) seront perdus. Fermer le client API ?`))
+                      return;
+                    setHttpOpen(false);
+                    setHttpDirty(0);
+                  }}
+                  title="Fermer le client API"
+                >
+                  ×
+                </button>
+              </div>
+            )}
             {Object.values(dbWsMap).map((ws) => {
               const pid = ws.projectId;
               const total = dbTabs
@@ -4520,12 +4616,15 @@ let lastSettingsTab: SettingsTab = "projects";
 function SettingsView({
   config,
   projects,
+  httpReqs,
   onPersist,
   onClose,
   onOpenProject,
 }: {
   config: Config;
   projects: Project[];
+  /** Requêtes du client API (raccourcis) ; null = pas encore lues. */
+  httpReqs: RequestRef[] | null;
   onPersist: (c: Config) => Promise<void>;
   onClose: () => void;
   /** Ouvre la fiche complète d'un projet (au clic dans l'arbre). */
@@ -5020,7 +5119,7 @@ function SettingsView({
         return (
           <SettingsGroup
             bare
-            desc="Attribuez une touche ou une combinaison à n'importe quelle fonctionnalité : actions globales, séquences, et chaque action de chaque projet (vos « macros »)."
+            desc="Attribuez une touche ou une combinaison à n'importe quelle fonctionnalité : actions globales, séquences, actions de chaque projet et requêtes du client API (vos « macros »)."
           >
             <KeybindingsSettings
               projects={projects}
@@ -5029,7 +5128,9 @@ function SettingsView({
                 settingsActions,
                 draft.sequences,
                 (pid) => !!draft.db_connections?.[pid],
+                httpReqs ?? [],
               )}
+              requestsLoaded={httpReqs !== null}
               value={draft.keybindings ?? {}}
               onChange={(next) => patch({ keybindings: next })}
             />

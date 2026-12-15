@@ -522,7 +522,7 @@ export const ProjectRow = memo(function ProjectRow({
       }
     : undefined;
 
-  // ----- Puce du port : clic = ouvre l'URL locale, clic droit = http/https + chemin -----
+  // ----- Puce du port : clic = ouvre l'URL locale, clic droit = port, http/https, chemin -----
   const urlable = hasServiceUrl(project);
   const portUrl = urlable ? serviceUrlFor(project, serviceUrl) : null;
   const [portMenu, setPortMenu] = useState<{ x: number; y: number } | null>(null);
@@ -541,7 +541,7 @@ export const ProjectRow = memo(function ProjectRow({
         },
       }
     : {};
-  const portHint = urlable ? ` · clic : ouvrir ${portUrl} · clic droit : http/https, chemin` : "";
+  const portHint = urlable ? ` · clic : ouvrir ${portUrl} · clic droit : port, http/https, chemin` : "";
 
   // Modifications non commitées : le compteur (● N) est masqué au palier réduit.
   // La puce d'état à gauche garde son sens d'origine : gris = arrêté, vert = lancé,

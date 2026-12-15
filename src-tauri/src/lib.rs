@@ -852,6 +852,225 @@ fn save_stats(app: AppHandle, stats: serde_json::Value) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Client HTTP (façon Postman) : collections / environnements / historique dans
+// http.json (format libre géré côté front), envoi des requêtes depuis Rust
+// (pas de CORS, accès direct à localhost).
+// ---------------------------------------------------------------------------
+
+fn http_store_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(config_path(app)?.with_file_name("http.json"))
+}
+
+#[tauri::command]
+fn load_http_store(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
+    let p = http_store_path(&app)?;
+    if !p.exists() {
+        return Ok(None);
+    }
+    let s = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    serde_json::from_str(&s).map(Some).map_err(|e| format!("http.json illisible : {e}"))
+}
+
+#[tauri::command]
+fn save_http_store(app: AppHandle, store: serde_json::Value) -> Result<(), String> {
+    let p = http_store_path(&app)?;
+    let json = serde_json::to_string_pretty(&store).map_err(|e| e.to_string())?;
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Lit un fichier texte choisi par l'utilisateur (import Postman / cURL).
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("Lecture impossible : {e}"))
+}
+
+#[derive(Deserialize)]
+struct HttpPart {
+    name: String,
+    value: String,
+    /// true : `value` est le chemin d'un fichier à envoyer.
+    #[serde(default)]
+    file: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum HttpBody {
+    None,
+    Raw { content: String },
+    Form { fields: Vec<(String, String)> },
+    Multipart { parts: Vec<HttpPart> },
+}
+
+#[derive(Deserialize)]
+struct HttpRequest {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: HttpBody,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct HttpResponse {
+    status: u16,
+    status_text: String,
+    headers: Vec<(String, String)>,
+    body: String,
+    /// Corps non textuel : `body` est vide.
+    binary: bool,
+    /// Corps tronqué à HTTP_MAX_BODY.
+    truncated: bool,
+    size: usize,
+    time_ms: u64,
+}
+
+const HTTP_MAX_BODY: u64 = 20 * 1024 * 1024;
+
+/// Encodage application/x-www-form-urlencoded.
+fn form_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn multipart_body(parts: &[HttpPart]) -> Result<(String, Vec<u8>), String> {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let boundary = format!("----DevLauncherBoundary{nanos:x}");
+    let esc = |s: &str| s.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A");
+    let mut out: Vec<u8> = Vec::new();
+    for p in parts {
+        out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        if p.file {
+            let bytes = std::fs::read(&p.value)
+                .map_err(|e| format!("Fichier « {} » illisible : {e}", p.value))?;
+            let fname = Path::new(&p.value)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_else(|| "file".into());
+            out.extend_from_slice(
+                format!(
+                    "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+                    esc(&p.name),
+                    esc(&fname)
+                )
+                .as_bytes(),
+            );
+            out.extend_from_slice(&bytes);
+        } else {
+            out.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{}\"\r\n\r\n", esc(&p.name)).as_bytes(),
+            );
+            out.extend_from_slice(p.value.as_bytes());
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    Ok((format!("multipart/form-data; boundary={boundary}"), out))
+}
+
+#[tauri::command]
+async fn http_send(req: HttpRequest) -> Result<HttpResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || http_send_blocking(req))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn http_send_blocking(req: HttpRequest) -> Result<HttpResponse, String> {
+    let url = req.url.trim();
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("L'URL doit commencer par http:// ou https://".into());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_millis(req.timeout_ms.unwrap_or(60_000).max(1000)))
+        .user_agent("DevLauncher")
+        .build();
+    let method = req.method.trim().to_uppercase();
+    let mut r = agent.request(&method, url);
+    let has_ct = req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    for (k, v) in &req.headers {
+        if !k.trim().is_empty() {
+            r = r.set(k.trim(), v);
+        }
+    }
+    let (ct, bytes): (Option<String>, Option<Vec<u8>>) = match &req.body {
+        HttpBody::None => (None, None),
+        HttpBody::Raw { content } => (None, Some(content.as_bytes().to_vec())),
+        HttpBody::Form { fields } => {
+            let s = fields
+                .iter()
+                .map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v)))
+                .collect::<Vec<_>>()
+                .join("&");
+            (Some("application/x-www-form-urlencoded".into()), Some(s.into_bytes()))
+        }
+        HttpBody::Multipart { parts } => {
+            let (ct, b) = multipart_body(parts)?;
+            (Some(ct), Some(b))
+        }
+    };
+    // Multipart : la frontière est générée ici, elle prime sur l'en-tête saisi.
+    let force_ct = matches!(req.body, HttpBody::Multipart { .. });
+    if let Some(ct) = ct {
+        if force_ct || !has_ct {
+            r = r.set("Content-Type", &ct);
+        }
+    }
+    let start = std::time::Instant::now();
+    let result = match bytes {
+        Some(b) => r.send_bytes(&b),
+        None => r.call(),
+    };
+    let resp = match result {
+        Ok(resp) => resp,
+        Err(ureq::Error::Status(_, resp)) => resp,
+        Err(ureq::Error::Transport(t)) => return Err(format!("Échec de la requête : {t}")),
+    };
+    let status = resp.status();
+    let status_text = resp.status_text().to_string();
+    let mut headers = Vec::new();
+    for name in resp.headers_names() {
+        for v in resp.all(&name) {
+            headers.push((name.clone(), v.to_string()));
+        }
+    }
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(HTTP_MAX_BODY + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Lecture de la réponse échouée : {e}"))?;
+    let time_ms = start.elapsed().as_millis() as u64;
+    let truncated = buf.len() as u64 > HTTP_MAX_BODY;
+    if truncated {
+        buf.truncate(HTTP_MAX_BODY as usize);
+    }
+    let size = buf.len();
+    let (body, binary) = match String::from_utf8(buf) {
+        Ok(s) if !s.contains('\0') => (s, false),
+        Ok(_) => (String::new(), true),
+        Err(e) if truncated && e.utf8_error().error_len().is_none() => {
+            // Coupure au milieu d'un caractère multi-octets : on garde le préfixe valide.
+            let valid = e.utf8_error().valid_up_to();
+            let mut b = e.into_bytes();
+            b.truncate(valid);
+            (String::from_utf8(b).unwrap_or_default(), false)
+        }
+        Err(_) => (String::new(), true),
+    };
+    Ok(HttpResponse { status, status_text, headers, body, binary, truncated, size, time_ms })
+}
+
+// ---------------------------------------------------------------------------
 // Détection du port d'un service
 // ---------------------------------------------------------------------------
 
@@ -7781,6 +8000,10 @@ pub fn run() {
             save_config,
             load_stats,
             save_stats,
+            load_http_store,
+            save_http_store,
+            read_text_file,
+            http_send,
             git_on_default_branch,
             git_default_branch,
             scan_projects,

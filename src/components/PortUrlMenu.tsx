@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { isDefaultServiceUrl, serviceUrlFor } from "../serviceUrl";
+import { detectedPort, isDefaultServiceUrl, parsePort, serviceUrlFor } from "../serviceUrl";
 import type { Project, ServiceUrl } from "../types";
 
 interface Props {
@@ -13,15 +13,23 @@ interface Props {
 }
 
 const W = 280;
-const H = 190;
+const H = 230;
 const MG = 8;
 
-/** Menu du clic droit sur la puce port : http/https + suite de l'URL, puis ouvrir. */
+/** Menu du clic droit sur la puce port : port, http/https + suite de l'URL, puis ouvrir. */
 export function PortUrlMenu({ project, at, value, onSave, onOpenUrl, onClose }: Props) {
   const [https, setHttps] = useState(!!value?.https);
   const [path, setPath] = useState(value?.path ?? "");
+  const [port, setPort] = useState(value?.port != null ? String(value.port) : "");
+  const detected = detectedPort(project);
+  const portOk = !port || parsePort(port) != null;
   const inputRef = useRef<HTMLInputElement>(null);
-  const draft: ServiceUrl = { https, path: path.trim() };
+  // Port invalide : on garde celui déjà enregistré.
+  const draft: ServiceUrl = {
+    port: portOk ? parsePort(port) : value?.port,
+    https,
+    path: path.trim(),
+  };
   const url = serviceUrlFor(project, draft) ?? "";
 
   // Enregistre le réglage s'il a changé (fermeture, ouverture…).
@@ -29,7 +37,7 @@ export function PortUrlMenu({ project, at, value, onSave, onOpenUrl, onClose }: 
   latest.current = { draft, value };
   const save = () => {
     const { draft: d, value: v } = latest.current;
-    if (!!d.https === !!v?.https && (d.path ?? "") === (v?.path ?? "")) return;
+    if (d.port === v?.port && !!d.https === !!v?.https && (d.path ?? "") === (v?.path ?? "")) return;
     onSave(project, isDefaultServiceUrl(d) ? null : d);
   };
 
@@ -88,8 +96,27 @@ export function PortUrlMenu({ project, at, value, onSave, onOpenUrl, onClose }: 
             https
           </button>
         </div>
+        <label className="port-url-path" title="Vide = port détecté automatiquement">
+          <span className="muted">Port</span>
+          <input
+            className={portOk ? undefined : "input-invalid"}
+            value={port}
+            placeholder={detected != null ? `${detected} (détecté)` : "ex. 3000"}
+            inputMode="numeric"
+            maxLength={5}
+            spellCheck={false}
+            onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && portOk) {
+                e.preventDefault();
+                save();
+                onClose();
+              }
+            }}
+          />
+        </label>
         <label className="port-url-path">
-          <span className="muted">localhost:{project.port}</span>
+          <span className="muted">localhost:{draft.port ?? detected}</span>
           <input
             ref={inputRef}
             value={path}
@@ -110,6 +137,7 @@ export function PortUrlMenu({ project, at, value, onSave, onOpenUrl, onClose }: 
         <div className="port-url-actions">
           <button
             className="btn btn-sm"
+            disabled={!portOk}
             onClick={() => {
               save();
               onClose();
@@ -117,7 +145,7 @@ export function PortUrlMenu({ project, at, value, onSave, onOpenUrl, onClose }: 
           >
             Enregistrer
           </button>
-          <button className="btn btn-sm btn-primary" onClick={open}>
+          <button className="btn btn-sm btn-primary" disabled={!portOk} onClick={open}>
             Ouvrir ↗
           </button>
         </div>
