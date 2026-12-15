@@ -293,6 +293,7 @@ const DAY_LABELS: [CounterKey, string, string][] = [
   ["sqlQueries", "requête SQL", "requêtes SQL"],
   ["commitsViewed", "commit consulté", "commits consultés"],
   ["macros", "macro clavier", "macros clavier"],
+  ["httpRequests", "requête HTTP", "requêtes HTTP"],
 ];
 
 function dayTitle(key: string, ms: number, counts?: Partial<Record<CounterKey, number>>) {

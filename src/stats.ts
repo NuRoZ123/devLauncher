@@ -16,7 +16,8 @@ export type CounterKey =
   | "pushes"
   | "commitsViewed"
   | "sqlQueries"
-  | "macros";
+  | "macros"
+  | "httpRequests";
 
 export interface Stats {
   v: 1;
@@ -42,6 +43,8 @@ export interface Stats {
   dayCounts: Record<string, Partial<Record<CounterKey, number>>>;
   /** Langages des fichiers en conflit résolus (succès Polyglotte). */
   conflictLangs: string[];
+  /** Méthodes HTTP déjà envoyées depuis le client API (succès Panoplie). */
+  httpMethods: string[];
   /** Dernière ouverture de la page 🏆 (point « nouveau » sur le trophée). */
   seenAt: number;
   /** Notifications de déblocage affichées (réglage). */
@@ -96,6 +99,8 @@ export const BADGES: BadgeDef[] = [
     thresholds: [1, 5, 15, 30, 60], value: (_s, c) => c.bindingCount },
   { id: "macroist", icon: "⌨️", name: "Macroïste", desc: "Macros déclenchées au clavier", unit: "macros",
     thresholds: [10, 100, 500, 2000, 10000], value: (s) => s.counters.macros },
+  { id: "postman", icon: "📮", name: "Facteur", desc: "Requêtes HTTP envoyées depuis le client API", unit: "requêtes",
+    thresholds: [10, 100, 1000, 5000, 20000], value: (s) => s.counters.httpRequests },
 ];
 
 export const UNIQUES: UniqueDef[] = [
@@ -116,6 +121,15 @@ export const UNIQUES: UniqueDef[] = [
   { id: "pianist", icon: "🎶", name: "Pianiste", desc: "10 macros en moins d'une minute" },
   { id: "noMouse", icon: "🐭", name: "Souris au chômage", desc: "100 macros dans la même journée" },
   { id: "fullMap", icon: "🗺️", name: "Clavier cartographié", desc: "Attribuer un raccourci à chaque action globale" },
+  { id: "firstCall", icon: "📡", name: "Premier contact", desc: "Envoyer sa première requête depuis le client API" },
+  { id: "allMethods", icon: "🧰", name: "Panoplie", desc: "Envoyer des requêtes GET, POST, PUT, PATCH et DELETE" },
+  { id: "teapot", icon: "🫖", name: "Je suis une théière", desc: "Recevoir une réponse 418" },
+  { id: "onFire", icon: "🔥", name: "Serveur en feu", desc: "Recevoir une erreur 500" },
+  { id: "lightning", icon: "⚡", name: "Éclair", desc: "Une réponse HTTP en moins de 10 ms" },
+  { id: "snail", icon: "🐌", name: "Escargot", desc: "Attendre plus de 10 s une réponse HTTP" },
+  { id: "chain", icon: "⛓️", name: "Réaction en chaîne", desc: "Extraire une variable d'une réponse (ex. un jeton)" },
+  { id: "mover", icon: "📦", name: "Déménageur", desc: "Importer une collection Postman" },
+  { id: "quickDraw", icon: "🎯", name: "Tir rapide", desc: "Envoyer une requête par raccourci clavier" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -131,12 +145,13 @@ function empty(): Stats {
     days: {},
     longestSessionMs: 0,
     serviceMs: {},
-    counters: { services: 0, conflicts: 0, commits: 0, pushes: 0, commitsViewed: 0, sqlQueries: 0, macros: 0 },
+    counters: { services: 0, conflicts: 0, commits: 0, pushes: 0, commitsViewed: 0, sqlQueries: 0, macros: 0, httpRequests: 0 },
     pullStreak: 0,
     badges: {},
     uniques: {},
     dayCounts: {},
     conflictLangs: [],
+    httpMethods: [],
     seenAt: Date.now(),
     notify: true,
   };
@@ -353,6 +368,29 @@ export const track = {
       mutate((s) => {
         if (allGlobal) unlockUnique(s, "fullMap");
       });
+  },
+  /** Requête envoyée depuis le client API. Sans réponse (erreur réseau, TLS…) :
+   *  `status` et `timeMs` à null, comptée quand même. `extracted` = variables extraites. */
+  http(method: string, status: number | null, timeMs: number | null, extracted = 0) {
+    mutate((s) => {
+      addCount(s, "httpRequests");
+      unlockUnique(s, "firstCall");
+      const m = method.toUpperCase();
+      if (!s.httpMethods.includes(m)) s.httpMethods = [...s.httpMethods, m];
+      if (["GET", "POST", "PUT", "PATCH", "DELETE"].every((x) => s.httpMethods.includes(x))) unlockUnique(s, "allMethods");
+      if (status === 418) unlockUnique(s, "teapot");
+      if (status === 500) unlockUnique(s, "onFire");
+      if (timeMs != null && timeMs < 10) unlockUnique(s, "lightning");
+      if (timeMs != null && timeMs > 10_000) unlockUnique(s, "snail");
+      if (extracted > 0) unlockUnique(s, "chain");
+    });
+  },
+  /** Requête envoyée par un raccourci clavier. */
+  httpShortcut() {
+    mutate((s) => unlockUnique(s, "quickDraw"));
+  },
+  postmanImport() {
+    mutate((s) => unlockUnique(s, "mover"));
   },
   setProjectCount(n: number) {
     if (ctx.projectCount === n) return;

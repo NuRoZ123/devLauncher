@@ -44,6 +44,7 @@ import type { VarFocus } from "./HttpFields";
 import { VarActionsProvider, type VarActions } from "./VarText";
 import { HttpTreeDnd, TreeBlock, TreeRow } from "./HttpTreeDnd";
 import { HttpCollectionTab, HttpEnvironmentsTab } from "./HttpConfigTabs";
+import { track as trackStats } from "../../stats";
 
 interface ReqTab {
   id: string;
@@ -476,8 +477,10 @@ export function HttpWorkspace({ hidden, projects, serviceUrls, runRequest, onRun
         }
       }
       patchReqTab(tabId, { sending: false, resp, extracted, extractFailed });
+      trackStats.http(payload.method, resp.status, resp.time_ms, Object.keys(extracted?.vars ?? {}).length);
     } catch (e) {
       patchReqTab(tabId, { sending: false, resp: undefined, error: String(e) });
+      trackStats.http(payload.method, null, null);
     }
   };
 
@@ -495,6 +498,7 @@ export function HttpWorkspace({ hidden, projects, serviceUrls, runRequest, onRun
     if (!col || node?.kind !== "request") return flash("Cette requête n'existe plus.", "warn");
     openRequest(col.id, node);
     const tab = reqTabOf(node.id);
+    trackStats.httpShortcut();
     if (tab) void send(tab.id);
     else pendingRun.current = node.id;
   }, [runRequest, store]);
@@ -538,6 +542,7 @@ export function HttpWorkspace({ hidden, projects, serviceUrls, runRequest, onRun
         const res = importPostman(await httpApi.readTextFile(p));
         if (res.kind === "collection") {
           cols++;
+          trackStats.postmanImport();
           scripts += res.scripts;
           patchStore((s) => ({ ...s, collections: [...s.collections, res.collection] }));
           expand(res.collection.id);
