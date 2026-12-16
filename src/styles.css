@@ -4809,6 +4809,123 @@ button.db-table {
   font-size: 11px;
   color: var(--red);
 }
+/* Historique des commits d'un côté de la fusion */
+.mv-hist-btn {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.mv-hist-btn:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+.modal.mv-hist {
+  width: min(1400px, 94vw);
+  height: 88vh;
+  max-height: 88vh;
+  padding: 12px 16px;
+}
+.mv-hist-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.mv-hist-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+/* Dans la fenêtre : l'historique occupe la hauteur disponible (pas celle de l'onglet). */
+.mv-hist-body .gh {
+  flex: 1;
+  min-height: 0;
+  margin-top: 8px;
+}
+.mv-hist-body .gh-body {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+/* Référence du surlignage mot à mot (« vs base »…) */
+.mv-vs {
+  margin-left: 8px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  background: var(--bg-2);
+}
+.mv-compare {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.mv-compare-seg {
+  align-self: center;
+}
+.mv-compare-seg button {
+  padding: 2px 10px;
+  font-size: 12px;
+}
+.mv-info {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--text-dim);
+  color: var(--text-dim);
+  font: italic 600 11px/1 Georgia, serif;
+  cursor: help;
+}
+.mv-info:hover,
+.mv-info:focus {
+  color: var(--text);
+  border-color: var(--text);
+  outline: none;
+}
+.mv-info-pop {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: -8px;
+  z-index: 50;
+  width: 360px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+  color: var(--text);
+  font-family: var(--font-ui, system-ui, sans-serif);
+  font-size: 12.5px;
+  line-height: 1.45;
+  font-style: normal;
+  font-weight: normal;
+  white-space: normal;
+  cursor: default;
+  flex-direction: column;
+  gap: 6px;
+}
+.mv-info:hover .mv-info-pop,
+.mv-info:focus .mv-info-pop {
+  display: flex;
+}
+.mv-compare-seg button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
 .mv-panes {
   flex: 1;
   min-height: 0;

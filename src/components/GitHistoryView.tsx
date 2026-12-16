@@ -20,6 +20,10 @@ interface Props {
   path: string;
   /** Branche courante (sélection par défaut). */
   branch?: string;
+  /** Libellé de `branch` quand ce n'est pas une branche listée (ex. MERGE_HEAD). */
+  branchLabel?: string;
+  /** Fichier filtré à l'ouverture (chemin relatif à la racine du dépôt). */
+  initialFile?: string;
 }
 
 /**
@@ -27,10 +31,11 @@ interface Props {
  * de toutes), filtre sur les messages, historique d'un fichier (suit les
  * renommages) et détail d'un commit : fichiers modifiés et diff de chacun.
  */
-export function GitHistoryView({ gitExe, path, branch }: Props) {
+export function GitHistoryView({ gitExe, path, branch, branchLabel, initialFile }: Props) {
   const [refs, setRefs] = useState<string[]>([]);
-  const [rev, setRev] = useState(branch && branch !== "—" ? branch : "HEAD");
-  const [file, setFile] = useState<string | null>(null);
+  const initialRev = branch && branch !== "—" ? branch : "HEAD";
+  const [rev, setRev] = useState(initialRev);
+  const [file, setFile] = useState<string | null>(initialFile ?? null);
   const [commits, setCommits] = useState<LogCommit[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -167,6 +172,10 @@ export function GitHistoryView({ gitExe, path, branch }: Props) {
         <select className="gh-rev" value={rev} onChange={(e) => setRev(e.target.value)} title="Branche affichée">
           <option value="HEAD">HEAD (branche courante)</option>
           <option value="--all">Toutes les branches</option>
+          {/* Révision de départ hors liste (MERGE_HEAD, REBASE_HEAD…). */}
+          {initialRev !== "HEAD" && initialRev !== "--all" && !refs.includes(initialRev) && (
+            <option value={initialRev}>{branchLabel ?? initialRev}</option>
+          )}
           {refs.map((r) => (
             <option key={r} value={r}>
               {r}

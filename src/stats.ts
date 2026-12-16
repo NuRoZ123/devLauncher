@@ -124,7 +124,7 @@ export const UNIQUES: UniqueDef[] = [
   { id: "firstCall", icon: "📡", name: "Premier contact", desc: "Envoyer sa première requête depuis le client API" },
   { id: "allMethods", icon: "🧰", name: "Panoplie", desc: "Envoyer des requêtes GET, POST, PUT, PATCH et DELETE" },
   { id: "teapot", icon: "🫖", name: "Je suis une théière", desc: "Recevoir une réponse 418" },
-  { id: "onFire", icon: "🔥", name: "Serveur en feu", desc: "Recevoir une erreur 500" },
+  { id: "onFire", icon: "🔥", name: "Serveur en feu", desc: "Recevoir une erreur serveur (5xx)" },
   { id: "lightning", icon: "⚡", name: "Éclair", desc: "Une réponse HTTP en moins de 10 ms" },
   { id: "snail", icon: "🐌", name: "Escargot", desc: "Attendre plus de 10 s une réponse HTTP" },
   { id: "chain", icon: "⛓️", name: "Réaction en chaîne", desc: "Extraire une variable d'une réponse (ex. un jeton)" },
@@ -379,7 +379,7 @@ export const track = {
       if (!s.httpMethods.includes(m)) s.httpMethods = [...s.httpMethods, m];
       if (["GET", "POST", "PUT", "PATCH", "DELETE"].every((x) => s.httpMethods.includes(x))) unlockUnique(s, "allMethods");
       if (status === 418) unlockUnique(s, "teapot");
-      if (status === 500) unlockUnique(s, "onFire");
+      if (status != null && status >= 500 && status < 600) unlockUnique(s, "onFire");
       if (timeMs != null && timeMs < 10) unlockUnique(s, "lightning");
       if (timeMs != null && timeMs > 10_000) unlockUnique(s, "snail");
       if (extracted > 0) unlockUnique(s, "chain");

@@ -4,6 +4,7 @@ import { buildChunks, inlineDiff, toLines, type ChangeKind, type InlineRange, ty
 import { highlightCode, langForFile } from "../highlight";
 import { useWheelSync } from "../useWheelSync";
 import { OverviewRuler, type RulerMark } from "./OverviewRuler";
+import { GitHistoryView } from "./GitHistoryView";
 import type { ConflictVersions } from "../types";
 
 /** Hauteur d'une ligne (px) : commune aux trois volets pour les aligner. */
@@ -13,6 +14,7 @@ export const PANE_BORDER = 1;
 /** Largeur des gouttières de liaison entre volets (px). */
 const GW = 64;
 const AUTO_KEY = "devlauncher.merge.autoApply";
+const COMPARE_KEY = "devlauncher.merge.compare";
 
 type SideState = "pending" | "applied" | "ignored" | "na";
 interface Chunk extends MergeChunk {
@@ -102,8 +104,78 @@ export const LineNumbers = memo(function LineNumbers({ count }: { count: number 
   return <pre className="mv-nums">{txt}</pre>;
 });
 
-/** Diff mot à mot d'un changement : portions propres à chaque côté (lignes relatives au bloc). */
-type InlineMap = Map<number, { left: InlineRange[]; right: InlineRange[] }>;
+/** Diff mot à mot d'un changement : portions surlignées par volet (lignes relatives au bloc). */
+type InlineEntry = { left?: InlineRange[]; right?: InlineRange[]; res?: InlineRange[] };
+type InlineMap = Map<number, InlineEntry>;
+
+/** Référence du surlignage mot à mot : l'autre côté, l'ancêtre commun ou le résultat. */
+type CompareMode = "sides" | "base" | "result";
+
+/**
+ * Portions de `lines` absentes de la référence `ref`. Référence vide (bloc
+ * entièrement ajouté) : chaque ligne est surlignée en entier, hors indentation.
+ */
+function diffAgainst(ref: string[], lines: string[]): InlineRange[] | undefined {
+  if (!lines.length) return undefined;
+  if (ref.every((l) => !l.trim())) {
+    const out: InlineRange[] = [];
+    lines.forEach((l, line) => {
+      const t = l.trimEnd();
+      const start = t.length - t.trimStart().length;
+      if (t.length > start) out.push({ line, start, end: t.length });
+    });
+    return out;
+  }
+  return inlineDiff(ref, lines)?.b;
+}
+
+/** Fusionne des portions qui se chevauchent (même ligne) pour ne pas superposer les surlignages. */
+function unionRanges(rs: InlineRange[]): InlineRange[] {
+  const sorted = [...rs].sort((a, b) => a.line - b.line || a.start - b.start);
+  const out: InlineRange[] = [];
+  for (const r of sorted) {
+    const last = out[out.length - 1];
+    if (last && last.line === r.line && r.start <= last.end) last.end = Math.max(last.end, r.end);
+    else out.push({ ...r });
+  }
+  return out;
+}
+
+/** Surlignages mot à mot d'un volet, posés sous le texte. */
+function WordMarks({
+  chunks,
+  inline,
+  pane,
+  lines,
+}: {
+  chunks: Chunk[];
+  inline: InlineMap;
+  pane: "left" | "right" | "res";
+  lines: string[];
+}) {
+  return (
+    <>
+      {chunks.map((c) => {
+        const parts = inline.get(c.id)?.[pane];
+        if (!parts?.length) return null;
+        const cls = "mv-word" + (c.type === "conflict" ? " mv-word-conflict" : "");
+        return parts.map((r, i) => {
+          const ln = c[pane][0] + r.line;
+          const src = lines[ln] ?? "";
+          const a = visualCol(src, r.start);
+          const b = visualCol(src, r.end);
+          return (
+            <div
+              key={`${c.id}-${i}`}
+              className={cls}
+              style={{ top: ln * LH, left: `calc(56px + ${a}ch)`, width: `${Math.max(1, b - a)}ch` }}
+            />
+          );
+        });
+      })}
+    </>
+  );
+}
 
 /** Colonne d'affichage d'un index de caractère (tabulations de 4). */
 export function visualCol(line: string, idx: number) {
@@ -150,27 +222,8 @@ const ReadonlyPane = memo(function ReadonlyPane({
           />
         );
       })}
-      {/* Portions qui diffèrent du côté opposé (surlignage « by word » de JetBrains). */}
-      {chunks.map((c) => {
-        const parts = inline.get(c.id)?.[side];
-        if (!parts?.length) return null;
-        const st = side === "left" ? c.leftState : c.rightState;
-        const cls =
-          "mv-word" + (c.type === "conflict" ? " mv-word-conflict" : "") + (st !== "pending" ? " mv-hl-done" : "");
-        return parts.map((r, i) => {
-          const ln = c[side][0] + r.line;
-          const src = lines[ln] ?? "";
-          const a = visualCol(src, r.start);
-          const b = visualCol(src, r.end);
-          return (
-            <div
-              key={`${c.id}-${i}`}
-              className={cls}
-              style={{ top: ln * LH, left: `calc(56px + ${a}ch)`, width: `${Math.max(1, b - a)}ch` }}
-            />
-          );
-        });
-      })}
+      {/* Portions qui diffèrent de la référence choisie (surlignage « by word »). */}
+      <WordMarks chunks={chunks} inline={inline} pane={side} lines={lines} />
       <LineNumbers count={lines.length} />
       <Code text={text} lang={lang} className="" />
     </div>
@@ -292,6 +345,12 @@ interface Props {
   swap: boolean;
   leftLabel: string;
   rightLabel: string;
+  /** Exécutable git et dépôt : pour consulter l'historique de chaque côté. */
+  gitExe: string;
+  repoPath: string;
+  /** Révision dont l'historique correspond à chaque côté (null : aucune, ex. stash). */
+  leftRev: string | null;
+  rightRev: string | null;
   busy: boolean;
   /** Enregistre le résultat (texte final, fins de ligne restituées). */
   onSave: (content: string) => void;
@@ -300,7 +359,25 @@ interface Props {
   onCancel: () => void;
 }
 
-export function MergeView({ file, versions, swap, leftLabel, rightLabel, busy, onSave, onAcceptSide, onCancel }: Props) {
+export function MergeView({
+  file,
+  versions,
+  swap,
+  leftLabel,
+  rightLabel,
+  gitExe,
+  repoPath,
+  leftRev,
+  rightRev,
+  busy,
+  onSave,
+  onAcceptSide,
+  onCancel,
+}: Props) {
+  // Historique de commits ouvert pour un côté (fenêtre par-dessus la fusion).
+  const [history, setHistory] = useState<"left" | "right" | null>(null);
+  const historyRef = useRef(history);
+  historyRef.current = history;
   const leftRaw = swap ? versions.theirs : versions.ours;
   const rightRaw = swap ? versions.ours : versions.theirs;
   const left = useMemo(() => toLines(leftRaw), [leftRaw]);
@@ -319,17 +396,48 @@ export function MergeView({ file, versions, swap, leftLabel, rightLabel, busy, o
   // y est ensuite appliqué ou ignoré.
   const lang = useMemo(() => langForFile(file), [file]);
   const built = useMemo(() => buildChunks(base, left, right), [base, left, right]);
-  // Diff mot à mot entre les deux côtés de chaque changement (calculé une fois :
-  // le contenu des volets latéraux ne change pas).
-  const inline = useMemo<InlineMap>(() => {
-    const m: InlineMap = new Map();
+  // Référence du surlignage mot à mot (gauche ↔ droite par défaut, à chaque ouverture).
+  const hasBase = versions.base !== null;
+  // Dernier choix de l'utilisateur, mémorisé sur le poste.
+  const [compare, setCompareState] = useState<CompareMode>(() => {
+    try {
+      const v = localStorage.getItem(COMPARE_KEY);
+      if (v === "sides" || v === "base" || v === "result") return v;
+    } catch {
+      /* stockage indisponible */
+    }
+    return "sides";
+  });
+  const setCompare = (v: CompareMode) => {
+    setCompareState(v);
+    try {
+      localStorage.setItem(COMPARE_KEY, v);
+    } catch {
+      /* stockage indisponible : choix non mémorisé */
+    }
+  };
+  // Diff mot à mot entre les deux côtés, calculé une fois (volets latéraux figés).
+  const sidesDiff = useMemo(() => {
+    const m = new Map<number, { a: InlineRange[]; b: InlineRange[] }>();
     for (const c of built) {
       if (c.type === "both" || !c.leftLines.length || !c.rightLines.length) continue;
       const d = inlineDiff(c.leftLines, c.rightLines);
-      if (d) m.set(c.id, { left: d.a, right: d.b });
+      if (d) m.set(c.id, d);
     }
     return m;
   }, [built]);
+  // Diff de chaque côté par rapport à la base, calculé une fois aussi.
+  const baseDiff = useMemo(() => {
+    const m = new Map<number, { left?: InlineRange[]; right?: InlineRange[] }>();
+    if (!hasBase) return m;
+    for (const c of built) {
+      const e: { left?: InlineRange[]; right?: InlineRange[] } = {};
+      if (c.leftKind) e.left = diffAgainst(c.baseLines, c.leftLines);
+      if (c.rightKind) e.right = diffAgainst(c.baseLines, c.rightLines);
+      m.set(c.id, e);
+    }
+    return m;
+  }, [built, hasBase]);
 
   const [state, setState] = useState<Snapshot>(() => {
     const chunks: Chunk[] = built.map((c) => ({
@@ -342,6 +450,44 @@ export function MergeView({ file, versions, swap, leftLabel, rightLabel, busy, o
   });
   const { text, chunks } = state;
   const resLines = useMemo(() => text.split("\n"), [text]);
+
+  // Surlignage mot à mot effectif, selon la référence choisie. Un côté déjà
+  // traité (appliqué / ignoré) n'est plus surligné.
+  const mode: CompareMode = compare === "base" && !hasBase ? "sides" : compare;
+  const inline = useMemo<InlineMap>(() => {
+    const m: InlineMap = new Map();
+    for (const c of chunks) {
+      const lp = c.leftState === "pending";
+      const rp = c.rightState === "pending";
+      if (!lp && !rp) continue;
+      const e: InlineEntry = {};
+      if (mode === "sides") {
+        const d = sidesDiff.get(c.id);
+        if (d) {
+          if (lp) e.left = d.a;
+          if (rp) e.right = d.b;
+        }
+      } else if (mode === "base") {
+        const d = baseDiff.get(c.id);
+        if (lp) e.left = d?.left;
+        if (rp) e.right = d?.right;
+        // Ce que le résultat a déjà changé par rapport à la base dans ce bloc.
+        const cur = resLines.slice(c.res[0], c.res[1]);
+        e.res = diffAgainst(c.baseLines, cur);
+      } else {
+        const cur = resLines.slice(c.res[0], c.res[1]);
+        if (lp) e.left = diffAgainst(cur, c.leftLines);
+        if (rp) e.right = diffAgainst(cur, c.rightLines);
+        // Au centre : ce que le résultat contient et qu'un côté restant n'a pas.
+        e.res = unionRanges([
+          ...(lp ? diffAgainst(c.leftLines, cur) ?? [] : []),
+          ...(rp ? diffAgainst(c.rightLines, cur) ?? [] : []),
+        ]);
+      }
+      m.set(c.id, e);
+    }
+    return m;
+  }, [chunks, resLines, mode, sidesDiff, baseDiff]);
 
   // ----- Historique (Ctrl+Z / Ctrl+Y) -----
   const undoStack = useRef<Snapshot[]>([]);
@@ -784,8 +930,11 @@ export function MergeView({ file, versions, swap, leftLabel, rightLabel, busy, o
     // Capture : Échap ne doit pas fermer la page git (travail en cours).
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // Un menu ouvert dans l'historique se ferme d'abord (géré par la vue).
+        if (historyRef.current && document.querySelector(".gh-menu")) return;
         e.stopImmediatePropagation();
         setConfirmSave(false);
+        setHistory(null);
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -917,6 +1066,59 @@ export function MergeView({ file, versions, swap, leftLabel, rightLabel, busy, o
             ✨ Conflits simples{simpleCount ? ` (${simpleCount})` : ""}
           </button>
           <span className="mv-sep" />
+          <span className="mv-compare" title="Référence des mots surlignés dans les blocs de changement">
+            <span className="muted">Surligner vs</span>
+            <span className="prefs-segmented mv-compare-seg">
+              <button
+                className={mode === "sides" ? "on" : ""}
+                onClick={() => setCompare("sides")}
+                title="Chaque côté comparé directement à l'autre côté"
+              >
+                Autre côté
+              </button>
+              <button
+                className={mode === "base" ? "on" : ""}
+                onClick={() => setCompare("base")}
+                disabled={!hasBase}
+                title={
+                  hasBase
+                    ? "Chaque côté (et le résultat) comparé à l'ancêtre commun : ce que chacun a changé"
+                    : "Pas de version commune pour ce fichier"
+                }
+              >
+                Base
+              </button>
+              <button
+                className={mode === "result" ? "on" : ""}
+                onClick={() => setCompare("result")}
+                title="Chaque côté comparé au résultat en cours : ce qu'il reste à reprendre"
+              >
+                Résultat
+              </button>
+            </span>
+            <span className="mv-info" tabIndex={0} aria-label="Aide sur les modes de surlignage">
+              i
+              <span className="mv-info-pop" role="tooltip">
+                <b>Mots surlignés dans les blocs de changement</b>
+                <span>
+                  <b>Autre côté</b> — gauche et droite comparées directement l'une à l'autre : ce qui les
+                  distingue.
+                </span>
+                <span>
+                  <b>Base</b> — chaque côté comparé à l'ancêtre commun (dernier commit partagé) : ce que
+                  chacun a modifié de son côté. Le résultat montre aussi ce qu'il a déjà changé par rapport à
+                  la base. Un bloc ajouté de toutes pièces est surligné en entier. Indisponible sans version
+                  commune.
+                </span>
+                <span>
+                  <b>Résultat</b> — chaque côté comparé au volet central, en direct : sur un côté, ce qu'il
+                  reste à reprendre ; au centre, ce que le résultat contient en plus d'un côté non traité.
+                </span>
+                <span className="muted">Un côté déjà appliqué ou ignoré n'est plus surligné.</span>
+              </span>
+            </span>
+          </span>
+          <span className="mv-sep" />
           <button className="btn btn-ghost btn-sm" onClick={undo} title="Annuler (Ctrl+Z)">
             ↶
           </button>
@@ -934,15 +1136,29 @@ export function MergeView({ file, versions, swap, leftLabel, rightLabel, busy, o
         <div className="mv-head">
           <b>Vos changements</b> <span className="muted">{leftLabel}</span>
           {leftMissing && <span className="mv-del-tag">fichier supprimé</span>}
+          {leftRev && (
+            <button className="mv-hist-btn" onClick={() => setHistory("left")} title={`Historique des commits de ${leftLabel}`}>
+              🕘 Historique
+            </button>
+          )}
+          <span className="mv-vs">{mode === "sides" ? "vs droite" : mode === "base" ? "vs base" : "vs résultat"}</span>
         </div>
         <div />
         <div className="mv-head mv-head-res">
           <b>Résultat</b> <span className="muted">éditable</span>
+          {mode === "base" && <span className="mv-vs">vs base</span>}
+          {mode === "result" && <span className="mv-vs">vs côtés restants</span>}
         </div>
         <div />
         <div className="mv-head">
           <b>Changements entrants</b> <span className="muted">{rightLabel}</span>
           {rightMissing && <span className="mv-del-tag">fichier supprimé</span>}
+          {rightRev && (
+            <button className="mv-hist-btn" onClick={() => setHistory("right")} title={`Historique des commits de ${rightLabel}`}>
+              🕘 Historique
+            </button>
+          )}
+          <span className="mv-vs">{mode === "sides" ? "vs gauche" : mode === "base" ? "vs base" : "vs résultat"}</span>
         </div>
       </div>
 
@@ -989,6 +1205,7 @@ export function MergeView({ file, versions, swap, leftLabel, rightLabel, busy, o
                 />
               );
             })}
+            <WordMarks chunks={chunks} inline={inline} pane="res" lines={resLines} />
             <LineNumbers count={resLines.length} />
             {/* Texte coloré sous la zone de saisie, dont le texte est transparent. */}
             <Code text={text} lang={lang} className="mv-under" />
@@ -1080,6 +1297,35 @@ export function MergeView({ file, versions, swap, leftLabel, rightLabel, busy, o
           {deletes && " (supprimer le fichier)"}
         </button>
       </div>
+
+      {history && (history === "left" ? leftRev : rightRev) && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => e.target === e.currentTarget && setHistory(null)}
+          // Les raccourcis de la fusion (Ctrl+Z…) ne doivent pas agir depuis l'historique.
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <div className="modal mv-hist">
+            <div className="mv-hist-head">
+              <b>Historique — {history === "left" ? "vos changements" : "changements entrants"}</b>
+              <span className="muted">{history === "left" ? leftLabel : rightLabel}</span>
+              <span className="mv-footer-fill" />
+              <button className="btn btn-ghost btn-sm" onClick={() => setHistory(null)} title="Fermer (Échap)">
+                ×
+              </button>
+            </div>
+            <div className="mv-hist-body">
+              <GitHistoryView
+                gitExe={gitExe}
+                path={repoPath}
+                branch={(history === "left" ? leftRev : rightRev)!}
+                branchLabel={history === "left" ? leftLabel : rightLabel}
+                initialFile={file}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

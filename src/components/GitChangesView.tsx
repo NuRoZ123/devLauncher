@@ -1037,6 +1037,17 @@ export function GitChangesView({
   }
 
   if (mergeFile && mergeState) {
+    // Révision dont on peut consulter l'historique pour chaque stage git :
+    // HEAD (stage 2) et le commit fusionné / rejoué (stage 3) selon l'opération.
+    const theirsRev =
+      (
+        {
+          merge: "MERGE_HEAD",
+          rebase: "REBASE_HEAD",
+          "cherry-pick": "CHERRY_PICK_HEAD",
+          revert: "REVERT_HEAD",
+        } as Record<string, string>
+      )[mergeState.operation] ?? null;
     return (
       <MergeView
         key={mergeFile.file}
@@ -1045,6 +1056,10 @@ export function GitChangesView({
         swap={swap}
         leftLabel={(swap ? mergeState.theirs_label : mergeState.ours_label) || "local"}
         rightLabel={(swap ? mergeState.ours_label : mergeState.theirs_label) || "distant"}
+        gitExe={gitExe}
+        repoPath={project.path}
+        leftRev={swap ? theirsRev : "HEAD"}
+        rightRev={swap ? "HEAD" : theirsRev}
         busy={busy}
         onSave={saveMerge}
         onAcceptSide={(side) => acceptSide([mergeFile.file], side)}
